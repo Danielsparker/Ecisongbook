@@ -8,6 +8,7 @@ import { useAuthState } from 'react-firebase-hooks/auth';
 import { collection, query, orderBy, onSnapshot, addDoc, updateDoc, deleteDoc, serverTimestamp, doc, getDoc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { Music2, Loader2, Plus, BookOpen, Sparkles, Globe } from 'lucide-react';
+import PremiumReturn from "./components/PremiumReturn";
 
 import { auth, db, loginWithGoogle, logout, handleFirestoreError, OperationType } from './lib/firebase';
 import { Song } from './types';
@@ -123,6 +124,7 @@ export default function App() {
     }
     setIsSubmitOpen(true);
   };
+
 
   const addExternalSongToSession = (song: Song) => {
     setExternalSongs(prev => {
@@ -364,6 +366,10 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) {}
   };
+
+  if (window.location.pathname === "/premium/return") {
+    return <PremiumReturn />;
+  }
 
   if (isPresentationMode) {
     return <PresentationWindow />;
