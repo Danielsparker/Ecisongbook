@@ -67,7 +67,7 @@ service cloud.firestore {
     }
 
     function isValidPresentation(data) {
-      return data.keys().hasOnly(['title', 'subtitle', 'slides', 'currentSlideIndex', 'theme', 'backgroundThemeId', 'blackScreen', 'fontSize', 'fontFamily', 'fontWeight', 'alignment', 'activeType', 'promiseVerseUrl', 'promiseVerseReference', 'isExited', 'updatedAt']) &&
+      return data.keys().hasOnly(['title', 'subtitle', 'slides', 'currentSlideIndex', 'theme', 'backgroundThemeId', 'blackScreen', 'fontSize', 'fontFamily', 'fontWeight', 'alignment', 'activeType', 'promiseVerseUrl', 'promiseVerseReference', 'promiseVerseSlides', 'isExited', 'updatedAt']) &&
              data.title is string && data.title.size() <= 1000 &&
              data.slides is list && data.slides.size() <= 500 &&
              data.currentSlideIndex is int &&
@@ -82,6 +82,7 @@ service cloud.firestore {
              (!('fontWeight' in data) || (data.fontWeight is string && data.fontWeight.size() <= 50)) &&
              (!('promiseVerseUrl' in data) || (data.promiseVerseUrl is string && data.promiseVerseUrl.size() <= 1000000)) &&
              (!('promiseVerseReference' in data) || (data.promiseVerseReference is string && data.promiseVerseReference.size() <= 500)) &&
+             (!('promiseVerseSlides' in data) || (data.promiseVerseSlides is list && data.promiseVerseSlides.size() <= 50)) &&
              (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 500)) &&
              (!('isExited' in data) || data.isExited is bool);
     }
@@ -133,8 +134,8 @@ service cloud.firestore {
     }
 
     match /promiseVerses/{docId} {
-      allow read: if true;
-      allow write: if true;
+      // Promise Verse gallery migrated to Supabase behind authenticated Cloudflare APIs
+      allow read, write: if false;
     }
   }
 }

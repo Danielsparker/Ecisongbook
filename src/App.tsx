@@ -7,12 +7,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useAuthState } from 'react-firebase-hooks/auth';
 import { collection, query, orderBy, onSnapshot, addDoc, updateDoc, deleteDoc, serverTimestamp, doc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
-<<<<<<< HEAD
-import { Music2, Loader2, Plus, BookOpen, Sparkles, Globe } from 'lucide-react';
-import PremiumReturn from "./components/PremiumReturn";
-=======
 import { Music2, Loader2, Plus, BookOpen, Sparkles, Globe, Tv } from 'lucide-react';
->>>>>>> 2cbbb1308b6a4186e803c9e5f495add0a963d7e3
 
 import { auth, db, loginWithGoogle, logout, handleFirestoreError, OperationType } from './lib/firebase';
 import { Song } from './types';
@@ -32,6 +27,8 @@ import { PresentationWindow } from './components/PresentationWindow';
 import { PresenterControl } from './components/PresenterControl';
 import { presenterManager } from './services/presenterManager';
 import { tcwApiService } from './services/tcwApiService';
+import { premiumService } from './services/premiumService';
+import type { PremiumStatusResponse } from './lib/premiumLifecycle';
 import { ExternalCopyrightConsentDialog, hasAcknowledgedExternalCopyright } from './components/CopyrightNotice';
 import { Footer } from './components/Footer';
 import { LandingSections } from './components/LandingSections';
@@ -90,7 +87,24 @@ export default function App() {
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [externalSongs, setExternalSongs] = useState<Song[]>(loadSessionExternalSongs);
   const [presenterSong, setPresenterSong] = useState<Song | null>(null);
-  const [activeTab, setActiveTab] = useState<'songs' | 'discover' | 'bible' | 'promiseVerse'>('songs');
+  const [activeTab, setActiveTab] = useState<'songs' | 'discover' | 'bible' | 'promiseVerse'>(() => {
+    try {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'promiseVerse' || tabParam === 'discover' || tabParam === 'bible' || tabParam === 'songs') {
+        return tabParam;
+      }
+    } catch {}
+    return 'songs';
+  });
+  const [checkoutReturnNotice, setCheckoutReturnNotice] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('checkout') === 'return';
+    } catch {
+      return false;
+    }
+  });
+  const [premiumStatus, setPremiumStatus] = useState<PremiumStatusResponse | null>(null);
+  const [isLoadingPremium, setIsLoadingPremium] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
   const [editingSong, setEditingSong] = useState<Song | null>(null);
@@ -148,7 +162,6 @@ export default function App() {
     }
     setIsSubmitOpen(true);
   };
-
 
   const addExternalSongToSession = (song: Song) => {
     setExternalSongs(prev => {
@@ -244,6 +257,51 @@ export default function App() {
       setUserRole(null);
     }
   }, [user]);
+
+  const refreshPremiumStatus = async () => {
+    setIsLoadingPremium(true);
+    try {
+      const status = await premiumService.getPremiumStatus();
+      setPremiumStatus(status);
+      if (status.hasAccess) {
+        setCheckoutReturnNotice(false);
+      }
+    } catch {
+      // Leave current state intact on transient network failure
+    } finally {
+      setIsLoadingPremium(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshPremiumStatus();
+  }, [user?.uid]);
+
+  // Re-verify subscription entitlement when returning to tab (e.g., from hosted Dodo checkout or Customer Portal)
+  useEffect(() => {
+    const handleFocus = () => {
+      if (user) {
+        refreshPremiumStatus();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [user?.uid]);
+
+  // If user just returned from Dodo checkout, poll briefly for webhook confirmation without blindly unlocking
+  useEffect(() => {
+    if (!checkoutReturnNotice || !user || premiumStatus?.hasAccess) return;
+    const timer = window.setInterval(() => {
+      refreshPremiumStatus();
+    }, 3500);
+    const stopTimer = window.setTimeout(() => {
+      window.clearInterval(timer);
+    }, 30000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(stopTimer);
+    };
+  }, [checkoutReturnNotice, user?.uid, premiumStatus?.hasAccess]);
 
   useEffect(() => {
     const qSongs = query(collection(db, 'songs'), orderBy('createdAt', 'desc'));
@@ -396,10 +454,6 @@ export default function App() {
     } catch {}
   };
 
-  if (window.location.pathname === "/premium/return") {
-    return <PremiumReturn />;
-  }
-
   if (isPresentationMode) {
     return <PresentationWindow />;
   }
@@ -434,6 +488,11 @@ export default function App() {
           try {
             localStorage.setItem('eci_canvas_theme', theme);
           } catch {}
+        }}
+        premiumHasAccess={Boolean(user && premiumStatus?.hasAccess)}
+        onOpenPromiseUpgrade={() => {
+          setActiveTab('promiseVerse');
+          navigateToHome();
         }}
       />
     );
@@ -701,8 +760,17 @@ export default function App() {
                       <PromiseVerseManager
                         user={user}
                         canvasTheme={isDarkMode ? 'dark' : 'light'}
-                        onPresentVerse={(verse) => {
-                          presenterManager.presentPromiseVerse(verse, true);
+                        premiumStatus={premiumStatus}
+                        isLoadingPremium={isLoadingPremium}
+                        checkoutReturnNotice={checkoutReturnNotice}
+                        onLogin={handleLogin}
+                        onRefreshPremium={refreshPremiumStatus}
+                        onOpenAccountSettings={() => {
+                          setSettingsInitialView('main');
+                          setIsSettingsOpen(true);
+                        }}
+                        onPresentVerse={(verse, allSlides, startIndex) => {
+                          presenterManager.presentPromiseVerse(verse, true, allSlides, startIndex ?? 0);
                         }}
                       />
                     )}
@@ -783,6 +851,8 @@ export default function App() {
           toggleDarkMode={() => setIsDarkMode(!isDarkMode)}
           isAdmin={isAdmin}
           initialView={settingsInitialView}
+          premiumStatus={premiumStatus}
+          onRefreshPremium={refreshPremiumStatus}
         />
 
         <ExternalCopyrightConsentDialog

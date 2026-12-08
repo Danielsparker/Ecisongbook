@@ -1,6 +1,8 @@
 import { doc, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 
+import type { PromiseVerseSlideItem } from '../types';
+
 export interface PresentationState {
   title: string;
   subtitle?: string; // e.g. "Song #12" or "John 3:16"
@@ -16,6 +18,7 @@ export interface PresentationState {
   activeType: 'song' | 'bible' | 'promiseVerse' | 'custom' | 'none';
   promiseVerseUrl?: string;
   promiseVerseReference?: string;
+  promiseVerseSlides?: PromiseVerseSlideItem[];
   isExited?: boolean;
 }
 
@@ -34,6 +37,7 @@ export const DEFAULT_STATE: PresentationState = {
   activeType: 'song',
   promiseVerseUrl: '',
   promiseVerseReference: '',
+  promiseVerseSlides: [],
   isExited: false,
 };
 
@@ -85,6 +89,23 @@ export function splitLyricsToSlides(lyrics: string): string[] {
 export async function publishPresentationStateToFirestore(state: PresentationState) {
   try {
     const docRef = doc(db, 'presentation', 'active');
+    const sanitizedPromiseSlides = Array.isArray(state.promiseVerseSlides)
+      ? state.promiseVerseSlides.slice(0, 50).map((slide) => {
+          const item: PromiseVerseSlideItem = {
+            title: slide.title || '',
+            imageUrl: slide.imageUrl || '',
+            reference: slide.reference || '',
+          };
+          if (slide.id) {
+            item.id = slide.id;
+          }
+          if (slide.month) {
+            item.month = slide.month;
+          }
+          return item;
+        })
+      : [];
+
     await setDoc(docRef, {
       title: state.title || '',
       subtitle: state.subtitle || '',
@@ -100,6 +121,7 @@ export async function publishPresentationStateToFirestore(state: PresentationSta
       activeType: state.activeType || 'song',
       promiseVerseUrl: state.promiseVerseUrl || '',
       promiseVerseReference: state.promiseVerseReference || '',
+      promiseVerseSlides: sanitizedPromiseSlides,
       isExited: !!state.isExited,
       updatedAt: new Date().toISOString()
     });

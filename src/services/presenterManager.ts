@@ -429,21 +429,51 @@ class PresenterWindowManager {
   }
 
   /**
-   * Unified Entry Point for presenting Promise Verse
+   * Unified Entry Point for presenting Promise Verse single wallpaper or multi-image slideshow
    */
-  public async presentPromiseVerse(pv: any, autoOpen: boolean = true): Promise<void> {
+  public async presentPromiseVerse(
+    pv: any,
+    autoOpen: boolean = true,
+    allSlides?: Array<{ id?: string; title: string; reference?: string; month?: string; imageUrl: string }>,
+    startIndex: number = 0
+  ): Promise<void> {
     const currentState = getPresentationState();
     const currentTheme = getStoredCanvasTheme();
 
+    const normalizedSlides =
+      allSlides && allSlides.length > 0
+        ? allSlides.map((item) => ({
+            id: item.id,
+            title: item.title || 'Promise Verse',
+            reference: item.reference || '',
+            month: item.month || '',
+            imageUrl: item.imageUrl,
+          }))
+        : [
+            {
+              id: pv.id,
+              title: pv.title || pv.reference || 'Promise Verse',
+              reference: pv.reference || '',
+              month: pv.month || '',
+              imageUrl: pv.imageUrl,
+            },
+          ];
+
+    const safeIdx = Math.min(Math.max(0, startIndex), Math.max(0, normalizedSlides.length - 1));
+    const activeSlide = normalizedSlides[safeIdx] || normalizedSlides[0];
+
     const updatedState: PresentationState = {
       ...currentState,
-      title: pv.title || pv.reference || 'Monthly Promise Verse',
-      subtitle: pv.reference || `Promise Verse (${pv.month || ''})`,
-      slides: [pv.reference || pv.title || 'Promise Verse'],
-      currentSlideIndex: 0,
+      title: activeSlide?.title || pv.title || pv.reference || 'Monthly Promise Verse',
+      subtitle:
+        activeSlide?.reference ||
+        (activeSlide?.month ? `Promise Verse (${activeSlide.month})` : 'Promise Verse'),
+      slides: normalizedSlides.map((s) => s.reference || s.title || 'Promise Verse'),
+      currentSlideIndex: safeIdx,
       theme: currentTheme,
-      promiseVerseUrl: pv.imageUrl,
-      promiseVerseReference: pv.reference || '',
+      promiseVerseUrl: activeSlide?.imageUrl || pv.imageUrl,
+      promiseVerseReference: activeSlide?.reference || pv.reference || '',
+      promiseVerseSlides: normalizedSlides,
       blackScreen: false,
       activeType: 'promiseVerse',
       isExited: false,

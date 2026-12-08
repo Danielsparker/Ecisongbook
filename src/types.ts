@@ -91,10 +91,21 @@ export interface UserProfile {
 
 export interface PromiseVerse {
   id?: string;
+  workspaceId?: string;
   title: string;           // e.g. "August 2026 Promise Verse"
   reference: string;       // e.g. "Isaiah 40:31"
   imageUrl: string;        // Data URL or HTTP URL
   month?: string;          // e.g. "August 2026"
-  createdAt?: any;         // Firestore Timestamp
+  sortOrder?: number;
+  createdAt?: any;         // Firestore Timestamp or ISO string
   submittedBy?: string;
 }
+
+export interface PromiseVerseSlideItem {
+  id?: string;
+  title: string;
+  reference?: string;
+  month?: string;
+  imageUrl: string;
+}
+

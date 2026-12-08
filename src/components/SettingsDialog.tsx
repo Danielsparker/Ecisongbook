@@ -9,6 +9,8 @@ import { Input } from '@/components/ui/input';
 import { doc, getDoc, setDoc, collection, query, where, getDocs, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { CopyrightNoticeContent } from './CopyrightNotice';
+import { PremiumAccountSection } from './PremiumAccountSection';
+import type { PremiumStatusResponse } from '../lib/premiumLifecycle';
 
 interface SettingsDialogProps {
   isOpen: boolean;
@@ -18,9 +20,20 @@ interface SettingsDialogProps {
   isAdmin: boolean;
   onImportComplete?: () => void;
   initialView?: 'main' | 'contributors' | 'copyright';
+  premiumStatus?: PremiumStatusResponse | null;
+  onRefreshPremium?: () => Promise<void>;
 }
 
-export function SettingsDialog({ isOpen, onClose, isDarkMode, toggleDarkMode, isAdmin, initialView = 'main' }: SettingsDialogProps) {
+export function SettingsDialog({
+  isOpen,
+  onClose,
+  isDarkMode,
+  toggleDarkMode,
+  isAdmin,
+  initialView = 'main',
+  premiumStatus,
+  onRefreshPremium,
+}: SettingsDialogProps) {
   const [publicSubmissions, setPublicSubmissions] = useState(true);
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState<'main' | 'contributors' | 'copyright'>(initialView);
@@ -173,6 +186,16 @@ export function SettingsDialog({ isOpen, onClose, isDarkMode, toggleDarkMode, is
                   />
                 </div>
               </section>
+
+              {/* Subscription & Church Workspace Section (only for users with active or past subscription) */}
+              {premiumStatus?.subscription && (
+                <PremiumAccountSection
+                  status={premiumStatus}
+                  onStatusUpdated={async () => {
+                    if (onRefreshPremium) await onRefreshPremium();
+                  }}
+                />
+              )}
 
               {/* Admin Section */}
               {isAdmin && (

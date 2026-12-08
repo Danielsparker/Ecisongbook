@@ -219,11 +219,102 @@ function noImmutableDepsCachePlugin(): Plugin {
   };
 }
 
+function readIncomingBodyBuffer(req: NodeJS.ReadableStream): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function cloudflareApiDevProxyPlugin(env: Record<string, string>): Plugin {
+  return {
+    name: 'twl-cloudflare-api-dev-proxy',
+    apply: 'serve',
+    configureServer(server) {
+      const mergedEnv = { ...process.env, ...env };
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url || '';
+        const pathname = rawUrl.split('?')[0];
+        if (!pathname.startsWith('/api/')) {
+          return next();
+        }
+
+        try {
+          const handlers = await import('./functions/_lib/handlers');
+          const host = req.headers.host || 'localhost:3000';
+          const proto = req.headers['x-forwarded-proto'] || 'http';
+          const fullUrl = `${proto}://${host}${rawUrl}`;
+
+          const method = (req.method || 'GET').toUpperCase();
+          const hasBody = method !== 'GET' && method !== 'HEAD';
+          const rawBody = hasBody ? await readIncomingBodyBuffer(req) : undefined;
+
+          const headers = new Headers();
+          for (const [key, val] of Object.entries(req.headers)) {
+            if (typeof val === 'string') {
+              headers.set(key, val);
+            } else if (Array.isArray(val)) {
+              headers.set(key, val.join(', '));
+            }
+          }
+
+          const webReq = new Request(fullUrl, {
+            method,
+            headers,
+            body: hasBody && rawBody && rawBody.length > 0 ? new Uint8Array(rawBody) : undefined,
+          });
+
+          let webRes: Response | null = null;
+          if (pathname === '/api/premium-status') {
+            webRes = await handlers.handleGetPremiumStatus(webReq, mergedEnv);
+          } else if (pathname === '/api/create-checkout-session') {
+            webRes = await handlers.handleCreateCheckoutSession(webReq, mergedEnv);
+          } else if (pathname === '/api/dodo-webhook') {
+            webRes = await handlers.handleDodoWebhook(webReq, mergedEnv);
+          } else if (pathname === '/api/customer-portal') {
+            webRes = await handlers.handleCreateCustomerPortal(webReq, mergedEnv);
+          } else if (pathname === '/api/workspace-members') {
+            webRes = await handlers.handleWorkspaceMembers(webReq, mergedEnv);
+          } else if (pathname === '/api/promise-verses') {
+            webRes = await handlers.handlePromiseVerses(webReq, mergedEnv);
+          }
+
+          if (!webRes) {
+            return next();
+          }
+
+          res.statusCode = webRes.status;
+          webRes.headers.forEach((value, key) => {
+            res.setHeader(key, value);
+          });
+          const buf = Buffer.from(await webRes.arrayBuffer());
+          res.end(buf);
+        } catch (err: any) {
+          console.error('Dev API middleware error:', err);
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: err?.message || 'Internal dev server error' }));
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
   return {
     cacheDir: 'node_modules/.vite-eci-v2',
-    plugins: [react(), tailwindcss(), noImmutableDepsCachePlugin(), seoPrerenderPlugin(env)],
+    plugins: [
+      react(),
+      tailwindcss(),
+      noImmutableDepsCachePlugin(),
+      cloudflareApiDevProxyPlugin(env),
+      seoPrerenderPlugin(env),
+    ],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
     },

@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { collection, query, orderBy, onSnapshot, deleteDoc, doc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { Lock } from 'lucide-react';
 import { 
   Play, 
   Square, 
@@ -53,6 +52,7 @@ import {
 } from '../services/presentationService';
 import { presenterManager } from '../services/presenterManager';
 import { tcwApiService } from '../services/tcwApiService';
+import { premiumService } from '../services/premiumService';
 import { 
   LYRIC_BACKGROUND_THEMES, 
   getBackgroundTheme, 
@@ -81,6 +81,8 @@ interface PresenterControlProps {
   isDarkMode?: boolean;
   canvasTheme?: 'light' | 'dark';
   onToggleCanvasTheme?: (theme: 'light' | 'dark') => void;
+  premiumHasAccess?: boolean;
+  onOpenPromiseUpgrade?: () => void;
 }
 
 export function PresenterControl({ 
@@ -89,7 +91,9 @@ export function PresenterControl({
   onExit, 
   onGoHome,
   canvasTheme,
-  onToggleCanvasTheme 
+  onToggleCanvasTheme,
+  premiumHasAccess = false,
+  onOpenPromiseUpgrade,
 }: PresenterControlProps) {
   const [activeSong, setActiveSong] = useState<Song | null>(initialActiveSong);
   const [activeTab, setActiveTab] = useState<'songs' | 'discover' | 'bible' | 'promiseVerse'>('songs');
@@ -120,14 +124,25 @@ export function PresenterControl({
   const [loadingExternalSlug, setLoadingExternalSlug] = useState<string | null>(null);
   const [externalRetryNonce, setExternalRetryNonce] = useState(0);
 
-  // Fetch promise verses for quick presentation in left panel
+  // Fetch Promise Verses from verified server API strictly when premium access is active
   useEffect(() => {
-    const q = query(collection(db, 'promiseVerses'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(q, (snap) => {
-      setPromiseVerses(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-    }, () => {});
-    return () => unsub();
-  }, []);
+    if (!premiumHasAccess) {
+      setPromiseVerses([]);
+      return;
+    }
+    let cancelled = false;
+    premiumService
+      .listPromiseVerses()
+      .then((list) => {
+        if (!cancelled) setPromiseVerses(list);
+      })
+      .catch(() => {
+        if (!cancelled) setPromiseVerses([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [premiumHasAccess]);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Load live external Tamil Christian World songs whenever External tab is open or search changes
@@ -186,16 +201,49 @@ export function PresenterControl({
     }
   };
 
-  const handlePresentPromiseVerse = (pv: any) => {
+  const handlePresentPromiseVerse = (pv: any, startIdx?: number) => {
+    if (!premiumHasAccess) {
+      onOpenPromiseUpgrade?.();
+      return;
+    }
+    const slidesList =
+      promiseVerses.length > 0
+        ? promiseVerses.map((item) => ({
+            id: item.id,
+            title: item.title || 'Promise Verse',
+            reference: item.reference || '',
+            month: item.month || '',
+            imageUrl: item.imageUrl,
+          }))
+        : [
+            {
+              id: pv.id,
+              title: pv.title || 'Promise Verse',
+              reference: pv.reference || '',
+              month: pv.month || '',
+              imageUrl: pv.imageUrl,
+            },
+          ];
+
+    const resolvedIndex =
+      typeof startIdx === 'number'
+        ? startIdx
+        : Math.max(
+            0,
+            slidesList.findIndex((s) => (pv.id && s.id === pv.id) || s.imageUrl === pv.imageUrl)
+          );
+    const activeSlide = slidesList[resolvedIndex] || pv;
+
     const updated: PresentationState = {
       ...presState,
-      title: pv.title || pv.reference || 'Promise Verse',
-      subtitle: pv.reference || `Monthly Promise Verse (${pv.month || ''})`,
-      slides: [pv.reference || pv.title || 'Promise Verse'],
-      currentSlideIndex: 0,
+      title: activeSlide.title || activeSlide.reference || 'Promise Verse',
+      subtitle: activeSlide.reference || `Promise Verse (${activeSlide.month || ''})`,
+      slides: slidesList.map((s) => s.reference || s.title || 'Promise Verse'),
+      currentSlideIndex: resolvedIndex,
       activeType: 'promiseVerse',
-      promiseVerseUrl: pv.imageUrl,
-      promiseVerseReference: pv.reference || '',
+      promiseVerseUrl: activeSlide.imageUrl,
+      promiseVerseReference: activeSlide.reference || '',
+      promiseVerseSlides: slidesList,
       blackScreen: false,
       isExited: false,
     };
@@ -260,12 +308,12 @@ export function PresenterControl({
   }, []);
 
   const handleDeletePromiseVerse = async (verseId: string, imageUrl?: string) => {
-    if (!verseId || deletingPromiseId) return;
+    if (!verseId || deletingPromiseId || !premiumHasAccess) return;
     try {
       setDeletingPromiseId(verseId);
       setPromiseDeleteError(null);
-      await deleteDoc(doc(db, 'promiseVerses', verseId));
-      setPromiseVerses((prev) => prev.filter((item) => item.id !== verseId));
+      const updated = await premiumService.deletePromiseVerse(verseId);
+      setPromiseVerses(updated);
       setConfirmDeletePromiseId(null);
       if (imageUrl && presState.activeType === 'promiseVerse' && presState.promiseVerseUrl === imageUrl) {
         const cleared: PresentationState = {
@@ -273,6 +321,7 @@ export function PresenterControl({
           activeType: 'none',
           promiseVerseUrl: '',
           promiseVerseReference: '',
+          promiseVerseSlides: [],
         };
         setPresState(cleared);
         publishPresentationState(cleared);
@@ -538,33 +587,42 @@ export function PresenterControl({
     );
   }, [combinedSongs, searchQuery]);
 
-  // Slide navigation
-  const handleSelectSlide = (index: number) => {
-    setPresState(prev => ({
+  // Slide navigation (handles lyrics AND Promise Verse slideshow slides)
+  const applySlideIndexUpdate = (prev: PresentationState, nextIndex: number): PresentationState => {
+    if (prev.activeType === 'promiseVerse' && prev.promiseVerseSlides && prev.promiseVerseSlides.length > 0) {
+      const targetPv = prev.promiseVerseSlides[nextIndex];
+      if (targetPv) {
+        return {
+          ...prev,
+          currentSlideIndex: nextIndex,
+          title: targetPv.title || prev.title,
+          subtitle: targetPv.reference || targetPv.month || prev.subtitle,
+          promiseVerseUrl: targetPv.imageUrl,
+          promiseVerseReference: targetPv.reference || '',
+          blackScreen: false,
+        };
+      }
+    }
+    return {
       ...prev,
-      currentSlideIndex: index,
-      // Turn off blackscreen if navigating to a specific slide manually
-      blackScreen: false 
-    }));
+      currentSlideIndex: nextIndex,
+      blackScreen: false,
+    };
+  };
+
+  const handleSelectSlide = (index: number) => {
+    setPresState((prev) => applySlideIndexUpdate(prev, index));
   };
 
   const handleNext = () => {
     if (presState.currentSlideIndex < presState.slides.length - 1) {
-      setPresState(prev => ({
-        ...prev,
-        currentSlideIndex: prev.currentSlideIndex + 1,
-        blackScreen: false
-      }));
+      setPresState((prev) => applySlideIndexUpdate(prev, prev.currentSlideIndex + 1));
     }
   };
 
   const handlePrev = () => {
     if (presState.currentSlideIndex > 0) {
-      setPresState(prev => ({
-        ...prev,
-        currentSlideIndex: prev.currentSlideIndex - 1,
-        blackScreen: false
-      }));
+      setPresState((prev) => applySlideIndexUpdate(prev, prev.currentSlideIndex - 1));
     }
   };
 
@@ -710,7 +768,7 @@ export function PresenterControl({
       {/* Fullscreen Presentation Modal when Full Screen mode is triggered directly */}
       {isFullScreenModalOpen && (
         <FullScreenPresentation
-          song={activeSong}
+          song={presState.activeType === 'promiseVerse' ? null : activeSong}
           promiseVerse={
             presState.activeType === 'promiseVerse' && presState.promiseVerseUrl
               ? {
@@ -719,6 +777,9 @@ export function PresenterControl({
                   reference: presState.promiseVerseReference
                 }
               : null
+          }
+          promiseVerseSlides={
+            presState.activeType === 'promiseVerse' ? presState.promiseVerseSlides : null
           }
           startSlideIndex={presState.currentSlideIndex}
           canvasTheme={presState.theme}
@@ -872,9 +933,34 @@ export function PresenterControl({
                     </div>
                   )}
 
-                  {promiseVerses.length > 0 ? (
+                  {!premiumHasAccess ? (
+                    <div className={`text-center py-6 px-3 rounded-xl border space-y-3 ${
+                      isLightCanvas ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/40 border-slate-800/80'
+                    }`}>
+                      <Lock className="h-7 w-7 text-amber-500 mx-auto" />
+                      <div className="space-y-1">
+                        <p className="text-xs font-bold">Promise Verse Premium Required</p>
+                        <p className="text-[11px] text-slate-500 leading-relaxed">
+                          Unlock Promise Verse image galleries and slideshow projection for ₹99/month or ₹999/year.
+                        </p>
+                      </div>
+                      {onOpenPromiseUpgrade && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            setShowPromiseVerseMenu(false);
+                            onOpenPromiseUpgrade();
+                          }}
+                          className="w-full h-8 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Unlock Promise Verse Premium
+                        </Button>
+                      )}
+                    </div>
+                  ) : promiseVerses.length > 0 ? (
                     <div className="grid grid-cols-1 gap-2.5 max-h-80 overflow-y-auto pr-1 custom-scrollbar">
-                      {promiseVerses.map((verse) => {
+                      {promiseVerses.map((verse, idx) => {
                         const isActive = presState.activeType === 'promiseVerse' && presState.promiseVerseUrl === verse.imageUrl;
                         const isConfirming = !!verse.id && confirmDeletePromiseId === verse.id;
                         const isDeleting = !!verse.id && deletingPromiseId === verse.id;
@@ -883,7 +969,7 @@ export function PresenterControl({
                             key={verse.id || verse.imageUrl}
                             onClick={() => {
                               if (isConfirming || isDeleting) return;
-                              handlePresentPromiseVerse(verse);
+                              handlePresentPromiseVerse(verse, idx);
                               setShowPromiseVerseMenu(false);
                             }}
                             className={`group relative flex items-center gap-3 p-2 rounded-xl border transition-all cursor-pointer ${
@@ -968,7 +1054,7 @@ export function PresenterControl({
                                     size="sm"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handlePresentPromiseVerse(verse);
+                                      handlePresentPromiseVerse(verse, idx);
                                       setShowPromiseVerseMenu(false);
                                     }}
                                     className={`h-7 px-2.5 rounded-lg text-xs font-bold cursor-pointer ${
@@ -1008,10 +1094,10 @@ export function PresenterControl({
                     <div className={`text-center py-6 px-3 rounded-xl border space-y-2 ${
                       isLightCanvas ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/40 border-slate-800/80'
                     }`}>
-                      <Sparkles className="h-8 w-8 text-amber-500/60 mx-auto animate-pulse" />
+                      <Sparkles className="h-8 w-8 text-amber-500/60 mx-auto" />
                       <p className="text-xs font-semibold">No Promise Verses Uploaded Yet</p>
                       <p className="text-[11px] text-slate-500 leading-relaxed">
-                        Upload your monthly promise verse wallpaper images in the Promise Verse manager tab to present them here.
+                        Upload your promise verse images in the Promise Verse tab to project them here.
                       </p>
                     </div>
                   )}
@@ -1550,81 +1636,104 @@ export function PresenterControl({
 
             <TabsContent value="promiseVerse" className="flex-1 overflow-hidden m-0">
               <ScrollArea className="h-full">
-                <div className="space-y-2 pr-2">
-                  {promiseVerses.map((pv) => {
-                    const isConfirming = !!pv.id && confirmDeletePromiseId === pv.id;
-                    const isDeleting = !!pv.id && deletingPromiseId === pv.id;
-                    return (
-                      <div
-                        key={pv.id || pv.imageUrl}
-                        className={`border rounded-xl p-2.5 space-y-2 transition-colors ${
-                          isLightCanvas ? 'bg-slate-50 border-slate-200 hover:border-amber-400' : 'bg-slate-900 border-slate-800 hover:border-amber-500/40'
-                        }`}
+                {!premiumHasAccess ? (
+                  <div className={`text-center py-10 px-4 rounded-2xl border space-y-3 ${
+                    isLightCanvas ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/50 border-slate-800'
+                  }`}>
+                    <Lock className="h-8 w-8 text-amber-500 mx-auto" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold">Promise Verse Premium</p>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Upgrade to upload, organize, and project Promise Verse slideshows across church TVs.
+                      </p>
+                    </div>
+                    {onOpenPromiseUpgrade && (
+                      <Button
+                        type="button"
+                        onClick={onOpenPromiseUpgrade}
+                        className="w-full bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-semibold h-9 cursor-pointer"
                       >
-                        <div className="relative aspect-video rounded-lg overflow-hidden bg-black">
-                          <img src={pv.imageUrl} alt={pv.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent p-2 flex flex-col justify-end">
-                            <div className="text-xs font-bold text-white truncate">{pv.title}</div>
-                            <div className="text-[10px] text-amber-300 font-medium truncate">{pv.reference || pv.month}</div>
+                        View Plans (₹99/mo · ₹999/yr)
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2 pr-2">
+                    {promiseVerses.map((pv, idx) => {
+                      const isConfirming = !!pv.id && confirmDeletePromiseId === pv.id;
+                      const isDeleting = !!pv.id && deletingPromiseId === pv.id;
+                      return (
+                        <div
+                          key={pv.id || pv.imageUrl}
+                          className={`border rounded-xl p-2.5 space-y-2 transition-colors ${
+                            isLightCanvas ? 'bg-slate-50 border-slate-200 hover:border-amber-400' : 'bg-slate-900 border-slate-800 hover:border-amber-500/40'
+                          }`}
+                        >
+                          <div className="relative aspect-video rounded-lg overflow-hidden bg-black">
+                            <img src={pv.imageUrl} alt={pv.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent p-2 flex flex-col justify-end">
+                              <div className="text-xs font-bold text-white truncate">{pv.title}</div>
+                              <div className="text-[10px] text-amber-300 font-medium truncate">{pv.reference || pv.month}</div>
+                            </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {isConfirming ? (
-                            <>
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={isDeleting}
-                                onClick={() => pv.id && handleDeletePromiseVerse(pv.id, pv.imageUrl)}
-                                className="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-xs h-7 cursor-pointer"
-                              >
-                                {isDeleting ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Confirm Delete'}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isDeleting}
-                                onClick={() => setConfirmDeletePromiseId(null)}
-                                className="rounded-lg text-xs h-7 px-2.5 cursor-pointer"
-                              >
-                                Cancel
-                              </Button>
-                            </>
-                          ) : (
-                            <>
-                              <Button
-                                type="button"
-                                onClick={() => handlePresentPromiseVerse(pv)}
-                                className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-lg text-xs h-7 gap-1 cursor-pointer shadow-sm"
-                              >
-                                <Play className="h-3 w-3 fill-current" /> Project Wallpaper Now
-                              </Button>
-                              {pv.id && (
+                          <div className="flex items-center gap-1.5">
+                            {isConfirming ? (
+                              <>
                                 <Button
                                   type="button"
-                                  size="icon"
-                                  variant="outline"
-                                  onClick={() => setConfirmDeletePromiseId(pv.id)}
-                                  aria-label={`Delete ${pv.title || 'Promise Verse'}`}
-                                  title="Delete wallpaper"
-                                  className="h-7 w-7 rounded-lg border-rose-500/30 text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                                  size="sm"
+                                  disabled={isDeleting}
+                                  onClick={() => pv.id && handleDeletePromiseVerse(pv.id, pv.imageUrl)}
+                                  className="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-xs h-7 cursor-pointer"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  {isDeleting ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Confirm Delete'}
                                 </Button>
-                              )}
-                            </>
-                          )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isDeleting}
+                                  onClick={() => setConfirmDeletePromiseId(null)}
+                                  className="rounded-lg text-xs h-7 px-2.5 cursor-pointer"
+                                >
+                                  Cancel
+                                </Button>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  type="button"
+                                  onClick={() => handlePresentPromiseVerse(pv, idx)}
+                                  className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-lg text-xs h-7 gap-1 cursor-pointer shadow-sm"
+                                >
+                                  <Play className="h-3 w-3 fill-current" /> Project Slide
+                                </Button>
+                                {pv.id && (
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="outline"
+                                    onClick={() => setConfirmDeletePromiseId(pv.id)}
+                                    aria-label={`Delete ${pv.title || 'Promise Verse'}`}
+                                    title="Delete wallpaper"
+                                    className="h-7 w-7 rounded-lg border-rose-500/30 text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                          </div>
                         </div>
+                      );
+                    })}
+                    {promiseVerses.length === 0 && (
+                      <div className="text-center py-8 text-xs text-slate-400">
+                        No promise verse images uploaded yet. Visit the Promise Verse tab to add slides!
                       </div>
-                    );
-                  })}
-                  {promiseVerses.length === 0 && (
-                    <div className="text-center py-8 text-xs text-slate-400">
-                      No promise verse wallpapers uploaded yet. Visit the Promise Verse section to add one!
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                )}
               </ScrollArea>
             </TabsContent>
           </Tabs>

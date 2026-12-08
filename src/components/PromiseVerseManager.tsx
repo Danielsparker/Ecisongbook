@@ -1,49 +1,70 @@
 import { useState, useEffect, useRef, ChangeEvent, DragEvent } from 'react';
-import { 
-  collection, 
-  query, 
-  orderBy, 
-  onSnapshot, 
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
-  doc, 
-  serverTimestamp 
-} from 'firebase/firestore';
-import { 
-  Upload, 
-  Globe, 
-  Image as ImageIcon, 
-  Tv, 
-  Eye, 
-  Edit3, 
-  Trash2, 
-  Sparkles, 
-  Plus, 
-  X, 
-  Check, 
-  Calendar, 
-  BookOpen, 
+import {
+  Upload,
+  Globe,
+  Image as ImageIcon,
+  Tv,
+  Eye,
+  Edit3,
+  Trash2,
+  Sparkles,
+  Plus,
+  X,
+  Check,
+  Calendar,
+  BookOpen,
   Loader2,
-  AlertCircle
+  ChevronLeft,
+  ChevronRight,
+  ArrowLeft,
+  ArrowRight,
+  CreditCard,
+  Play,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { PromiseVerse } from '../types';
-import { publishPresentationState, getPresentationState } from '../services/presentationService';
-import { presenterManager } from '../services/presenterManager';
+import type { PromiseVerse } from '../types';
+import type { PremiumStatusResponse } from '../lib/premiumLifecycle';
+import { premiumService } from '../services/premiumService';
+import { PromiseVerseUpgrade } from './PromiseVerseUpgrade';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog';
 
 interface PromiseVerseManagerProps {
   user: any;
   canvasTheme: 'dark' | 'light';
-  onPresentVerse?: (verse: PromiseVerse) => void;
+  premiumStatus: PremiumStatusResponse | null;
+  isLoadingPremium: boolean;
+  checkoutReturnNotice?: boolean;
+  onLogin: () => Promise<void> | void;
+  onRefreshPremium: () => Promise<void>;
+  onOpenAccountSettings?: () => void;
+  onPresentVerse?: (
+    verse: PromiseVerse,
+    allSlides?: PromiseVerse[],
+    startIndex?: number
+  ) => void;
 }
 
-// Utility to compress high-res uploaded wallpaper images into optimized lightweight WebP/JPEG Data URLs
-function compressImage(file: File, maxWidth = 1920, maxHeight = 1080, quality = 0.85): Promise<string> {
+interface QueuedUploadItem {
+  localId: string;
+  title: string;
+  reference: string;
+  imageUrl: string;
+}
+
+function compressImage(
+  file: File,
+  maxWidth = 1920,
+  maxHeight = 1080,
+  quality = 0.84
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -72,9 +93,7 @@ function compressImage(file: File, maxWidth = 1920, maxHeight = 1080, quality = 
         }
 
         ctx.drawImage(img, 0, 0, width, height);
-        // Convert to webp or jpeg
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        resolve(dataUrl);
+        resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.onerror = () => reject(new Error('Failed to load image file'));
       img.src = e.target?.result as string;
@@ -84,79 +103,107 @@ function compressImage(file: File, maxWidth = 1920, maxHeight = 1080, quality = 
   });
 }
 
-export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: PromiseVerseManagerProps) {
+export function PromiseVerseManager({
+  user,
+  premiumStatus,
+  isLoadingPremium,
+  checkoutReturnNotice = false,
+  onLogin,
+  onRefreshPremium,
+  onOpenAccountSettings,
+  onPresentVerse,
+}: PromiseVerseManagerProps) {
+  const hasAccess = Boolean(user && premiumStatus?.hasAccess);
+
   const [verses, setVerses] = useState<PromiseVerse[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isUploading, setIsUploading] = useState(false);
+  const [isLoadingGallery, setIsLoadingGallery] = useState(false);
+  const [galleryError, setGalleryError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [activeUploadTab, setActiveUploadTab] = useState<'upload' | 'web'>('upload');
 
-  // Form states
-  const [title, setTitle] = useState('');
-  const [reference, setReference] = useState('');
+  // Batch upload queue + shared metadata
+  const [queuedUploads, setQueuedUploads] = useState<QueuedUploadItem[]>([]);
+  const [sharedReference, setSharedReference] = useState('');
   const [month, setMonth] = useState(() => {
     const now = new Date();
     return now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
   });
   const [webUrl, setWebUrl] = useState('');
-  const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
+  const [webTitle, setWebTitle] = useState('');
   const [dragActive, setDragActive] = useState(false);
 
-  // Modal states
-  const [selectedPreview, setSelectedPreview] = useState<PromiseVerse | null>(null);
+  // Preview slideshow, edit & delete state
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [editingVerse, setEditingVerse] = useState<PromiseVerse | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editReference, setEditReference] = useState('');
   const [editMonth, setEditMonth] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Subscribe to promiseVerses Firestore collection
+  const fetchGallery = async () => {
+    if (!hasAccess) {
+      setVerses([]);
+      return;
+    }
+    setIsLoadingGallery(true);
+    setGalleryError(null);
+    try {
+      const list = await premiumService.listPromiseVerses();
+      setVerses(list);
+    } catch (err: any) {
+      setGalleryError(err?.message || 'Unable to load Promise Verse gallery.');
+    } finally {
+      setIsLoadingGallery(false);
+    }
+  };
+
   useEffect(() => {
-    const q = query(collection(db, 'promiseVerses'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list: PromiseVerse[] = snapshot.docs.map((d) => ({
-          id: d.id,
-          ...d.data(),
-        })) as PromiseVerse[];
-        setVerses(list);
-        setIsLoading(false);
-      },
-      (err) => {
-        console.error('Promise verse fetch error:', err);
-        handleFirestoreError(err, OperationType.LIST, 'promiseVerses');
-        setIsLoading(false);
-      }
+    if (hasAccess) {
+      fetchGallery();
+    } else {
+      setVerses([]);
+    }
+  }, [hasAccess, user?.uid]);
+
+  const processSelectedFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter((f) =>
+      ['image/jpeg', 'image/png', 'image/webp'].includes(f.type)
     );
-
-    return () => unsubscribe();
-  }, []);
-
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      alert('Please select a valid image file (JPG, PNG, or WebP).');
+    if (files.length === 0) {
+      setGalleryError('Please select valid JPG, PNG, or WebP image files.');
       return;
     }
 
+    setGalleryError(null);
+    setIsSaving(true);
     try {
-      setIsUploading(true);
-      const compressed = await compressImage(file);
-      setPreviewDataUrl(compressed);
-      if (!title) {
-        const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
-        setTitle(cleanName || `Promise Verse ${month}`);
+      const processed: QueuedUploadItem[] = [];
+      for (const file of files.slice(0, 20 - queuedUploads.length)) {
+        const dataUrl = await compressImage(file);
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]+/g, ' ').trim();
+        processed.push({
+          localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          title: cleanName || `Promise Verse (${month})`,
+          reference: sharedReference.trim(),
+          imageUrl: dataUrl,
+        });
       }
-    } catch (err) {
-      console.error('Image compression error:', err);
-      alert('Failed to process image file. Please try another image.');
+      setQueuedUploads((prev) => [...prev, ...processed].slice(0, 20));
+    } catch {
+      setGalleryError('Failed to process one or more selected images.');
     } finally {
-      setIsUploading(false);
+      setIsSaving(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      await processSelectedFiles(e.target.files);
     }
   };
 
@@ -173,76 +220,85 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
   const handleDrop = async (e: DragEvent) => {
     e.preventDefault();
     setDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file && ['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      try {
-        setIsUploading(true);
-        const compressed = await compressImage(file);
-        setPreviewDataUrl(compressed);
-        if (!title) {
-          setTitle(`Promise Verse ${month}`);
-        }
-      } catch (err) {
-        alert('Failed to process dropped image file.');
-      } finally {
-        setIsUploading(false);
-      }
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      await processSelectedFiles(e.dataTransfer.files);
     }
   };
 
-  const handleSaveVerse = async () => {
-    const finalImageUrl = activeUploadTab === 'upload' ? previewDataUrl : webUrl;
+  const handleSaveVerses = async () => {
+    setGalleryError(null);
+    const items =
+      activeUploadTab === 'upload'
+        ? queuedUploads.map((item) => ({
+            title: item.title.trim() || `Promise Verse (${month})`,
+            reference: (item.reference || sharedReference).trim(),
+            month: month.trim(),
+            imageUrl: item.imageUrl,
+          }))
+        : webUrl.trim()
+          ? [
+              {
+                title: webTitle.trim() || `Promise Verse (${month})`,
+                reference: sharedReference.trim(),
+                month: month.trim(),
+                imageUrl: webUrl.trim(),
+              },
+            ]
+          : [];
 
-    if (!finalImageUrl) {
-      alert('Please upload an image wallpaper or provide a valid Web URL.');
-      return;
-    }
-
-    if (!title.trim()) {
-      alert('Please enter a title for this Promise Verse.');
+    if (items.length === 0) {
+      setGalleryError('Please add at least one Promise Verse image or valid HTTPS URL.');
       return;
     }
 
     try {
-      setIsUploading(true);
-      await addDoc(collection(db, 'promiseVerses'), {
-        title: title.trim(),
-        reference: reference.trim(),
-        month: month.trim(),
-        imageUrl: finalImageUrl,
-        submittedBy: user?.uid || 'anonymous',
-        createdAt: serverTimestamp(),
-      });
-
-      // Reset form
-      setTitle('');
-      setReference('');
+      setIsSaving(true);
+      const updated = await premiumService.createPromiseVerses(items);
+      setVerses(updated);
+      setQueuedUploads([]);
+      setSharedReference('');
       setWebUrl('');
-      setPreviewDataUrl(null);
+      setWebTitle('');
       if (fileInputRef.current) fileInputRef.current.value = '';
-    } catch (err) {
-      console.error('Error saving promise verse:', err);
-      handleFirestoreError(err, OperationType.CREATE, 'promiseVerses');
+    } catch (err: any) {
+      setGalleryError(err?.message || 'Unable to save Promise Verse images.');
     } finally {
-      setIsUploading(false);
+      setIsSaving(false);
     }
   };
 
-  const handlePresent = (verse: PromiseVerse) => {
-    presenterManager.presentPromiseVerse(verse, true);
+  const handleMoveCard = async (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= verses.length || reordering) return;
+    const next = [...verses];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    setVerses(next);
 
-    if (onPresentVerse) {
-      onPresentVerse(verse);
+    const orderedIds = next.map((v) => v.id).filter((id): id is string => Boolean(id));
+    if (orderedIds.length === 0) return;
+
+    setReordering(true);
+    try {
+      const persisted = await premiumService.reorderPromiseVerses(orderedIds);
+      setVerses(persisted);
+    } catch (err: any) {
+      setGalleryError(err?.message || 'Failed to save new gallery order.');
+      await fetchGallery();
+    } finally {
+      setReordering(false);
     }
   };
 
   const handleDelete = async (id: string) => {
     try {
       setDeletingId(id);
-      await deleteDoc(doc(db, 'promiseVerses', id));
+      setGalleryError(null);
+      const updated = await premiumService.deletePromiseVerse(id);
+      setVerses(updated);
       setConfirmDeleteId(null);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `promiseVerses/${id}`);
+    } catch (err: any) {
+      setGalleryError(err?.message || 'Failed to delete Promise Verse.');
     } finally {
       setDeletingId(null);
     }
@@ -251,67 +307,137 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
   const handleUpdate = async () => {
     if (!editingVerse?.id) return;
     try {
-      await updateDoc(doc(db, 'promiseVerses', editingVerse.id), {
+      setGalleryError(null);
+      const updated = await premiumService.updatePromiseVerse({
+        id: editingVerse.id,
         title: editTitle.trim(),
         reference: editReference.trim(),
         month: editMonth.trim(),
       });
+      setVerses(updated);
       setEditingVerse(null);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `promiseVerses/${editingVerse.id}`);
+    } catch (err: any) {
+      setGalleryError(err?.message || 'Failed to update Promise Verse info.');
     }
   };
 
+  if (isLoadingPremium) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 gap-3 text-slate-500">
+        <Loader2 className="h-7 w-7 animate-spin text-brand-600" />
+        <p className="text-sm font-medium">Checking Promise Verse Premium access...</p>
+      </div>
+    );
+  }
+
+  if (!hasAccess) {
+    return (
+      <PromiseVerseUpgrade
+        user={user}
+        status={premiumStatus}
+        checkoutReturnNotice={checkoutReturnNotice}
+        onLogin={onLogin}
+        onRefreshStatus={onRefreshPremium}
+        onOpenManageAccount={onOpenAccountSettings}
+      />
+    );
+  }
+
+  const activePreviewVerse =
+    previewIndex !== null && verses[previewIndex] ? verses[previewIndex] : null;
+
   return (
     <div className="w-full space-y-6 select-none font-sans">
-      {/* Top Banner */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-gradient-to-r from-amber-500/10 via-brand-500/10 to-purple-500/10 p-6 rounded-3xl border border-amber-500/20 backdrop-blur-md">
+      {/* Premium Header */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white dark:bg-slate-950 p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-amber-500 animate-pulse" />
+          <div className="flex items-center gap-2 flex-wrap">
+            <Sparkles className="h-5 w-5 text-amber-500" />
             <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Monthly Promise Verse Center
+              Promise Verse Presentation Gallery
             </h2>
-            <Badge variant="outline" className="border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-500/10 text-xs px-2.5 py-0.5 rounded-full font-semibold">
-              Worship Wallpapers
-            </Badge>
+            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              · {premiumStatus?.subscription?.billingPlan === 'annual' ? 'Annual' : 'Monthly'} Premium
+            </span>
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Upload and manage full-screen visual verse wallpapers to display during service instead of lyric slides.
+            Upload multiple promise verse wallpapers, reorder your gallery, and present as a full-screen slideshow on church TVs.
           </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+          {verses.length > 0 && onPresentVerse && (
+            <Button
+              type="button"
+              onClick={() => onPresentVerse(verses[0], verses, 0)}
+              className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl h-10 px-4 gap-2 text-xs shadow-sm cursor-pointer whitespace-nowrap"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Present Slideshow ({verses.length})</span>
+            </Button>
+          )}
+          {onOpenAccountSettings && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onOpenAccountSettings}
+              className="rounded-xl h-10 px-3.5 text-xs font-semibold border-slate-200 dark:border-slate-800 gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <CreditCard className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+              <span>Subscription &amp; Team</span>
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* Upload / Add Section */}
-      <Card className="bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-3xl shadow-xl overflow-hidden">
+      {galleryError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
+        >
+          <span>{galleryError}</span>
+          <button
+            type="button"
+            onClick={() => setGalleryError(null)}
+            className="text-rose-600 dark:text-rose-300 hover:opacity-75 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Upload / Multi-Image Batch Section */}
+      <Card className="bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden">
         <CardHeader className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/50 p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Plus className="h-4 w-4 text-brand-500" />
-              Add New Promise Verse Wallpaper
+              Upload Promise Verse Images
             </CardTitle>
             <div className="flex bg-slate-200 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
               <button
+                type="button"
                 onClick={() => setActiveUploadTab('upload')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                   activeUploadTab === 'upload'
                     ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Upload className="h-3.5 w-3.5 inline mr-1.5" />
-                Upload from PC
+                Multiple Images
               </button>
               <button
+                type="button"
                 onClick={() => setActiveUploadTab('web')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                   activeUploadTab === 'web'
                     ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Globe className="h-3.5 w-3.5 inline mr-1.5" />
-                Add from Web URL
+                Image Web URL
               </button>
             </div>
           </div>
@@ -319,125 +445,131 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
 
         <CardContent className="p-6 space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left: File Drag & Drop / Image Input Area */}
-            <div className="lg:col-span-5 flex flex-col">
+            <div className="lg:col-span-6 flex flex-col gap-3">
               {activeUploadTab === 'upload' ? (
-                <div
-                  onDragOver={handleDragOver}
-                  onDragLeave={handleDragLeave}
-                  onDrop={handleDrop}
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`flex-1 min-h-[220px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
-                    dragActive
-                      ? 'border-brand-500 bg-brand-500/10'
-                      : previewDataUrl
-                      ? 'border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/20'
-                      : 'border-slate-300 dark:border-slate-800 hover:border-brand-400 bg-slate-50 dark:bg-slate-900/40'
-                  }`}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={handleFileChange}
-                  />
-
-                  {previewDataUrl ? (
-                    <div className="relative w-full h-full min-h-[180px] flex flex-col items-center justify-center space-y-2">
-                      <img
-                        src={previewDataUrl}
-                        alt="Promise verse preview"
-                        className="max-h-40 rounded-xl object-contain shadow-lg border border-slate-200 dark:border-slate-700"
-                      />
-                      <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
-                        <Check className="h-3.5 w-3.5" /> Wallpaper Ready (Click to change)
-                      </span>
+                <>
+                  <div
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`min-h-[180px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
+                      dragActive
+                        ? 'border-brand-500 bg-brand-500/10'
+                        : queuedUploads.length > 0
+                          ? 'border-emerald-500/50 bg-emerald-50/40 dark:bg-emerald-950/20'
+                          : 'border-slate-300 dark:border-slate-800 hover:border-brand-400 bg-slate-50 dark:bg-slate-900/40'
+                    }`}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={handleFileChange}
+                    />
+                    <div className="space-y-2">
+                      <div className="w-11 h-11 rounded-2xl bg-brand-500/10 dark:bg-brand-500/20 text-brand-600 dark:text-brand-400 flex items-center justify-center mx-auto">
+                        <ImageIcon className="h-5 w-5" />
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Click or drag multiple promise verse images here
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Select up to 20 JPG, PNG, or WebP images at once
+                      </p>
                     </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <div className="w-12 h-12 rounded-2xl bg-brand-500/10 dark:bg-brand-500/20 text-brand-500 flex items-center justify-center mx-auto">
-                        <ImageIcon className="h-6 w-6" />
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                          Click or drag verse wallpaper here
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Supports JPG, PNG, or WebP image formats
-                        </p>
-                      </div>
+                  </div>
+
+                  {queuedUploads.length > 0 && (
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                      {queuedUploads.map((item, idx) => (
+                        <div
+                          key={item.localId}
+                          className="flex items-center gap-3 p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60"
+                        >
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            className="w-16 h-10 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                          />
+                          <input
+                            type="text"
+                            value={item.title}
+                            onChange={(e) =>
+                              setQueuedUploads((prev) =>
+                                prev.map((q, i) =>
+                                  i === idx ? { ...q, title: e.target.value } : q
+                                )
+                              )
+                            }
+                            placeholder="Slide title"
+                            className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQueuedUploads((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label="Remove queued image"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   )}
-                </div>
+                </>
               ) : (
                 <div className="flex-1 space-y-3 bg-slate-50 dark:bg-slate-900/40 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col justify-center">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block">
-                    Web Image URL
+                    Slide Title
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Monthly Promise Verse"
+                    value={webTitle}
+                    onChange={(e) => setWebTitle(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-brand-500"
+                  />
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block">
+                    HTTPS Image URL
                   </label>
                   <input
                     type="url"
                     placeholder="https://example.com/verse-wallpaper.jpg"
                     value={webUrl}
                     onChange={(e) => setWebUrl(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-brand-500"
+                    className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-brand-500"
                   />
-                  {webUrl && (
-                    <div className="mt-2 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 aspect-video bg-black flex items-center justify-center">
-                      <img
-                        src={webUrl}
-                        alt="Remote wallpaper"
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src =
-                            'https://images.unsplash.com/photo-1507692049790-de58290a4334?w=800&auto=format&fit=crop&q=60';
-                        }}
-                      />
-                    </div>
-                  )}
-                  <p className="text-[11px] text-slate-500">
-                    Provide a direct link to any high-resolution image on the web.
-                  </p>
                 </div>
               )}
             </div>
 
-            {/* Right: Metadata Inputs & Action Button */}
-            <div className="lg:col-span-7 space-y-4 flex flex-col justify-between">
+            <div className="lg:col-span-6 space-y-4 flex flex-col justify-between">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block">
-                    Title / Topic
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. August 2026 Monthly Promise Verse"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-brand-500"
-                  />
-                </div>
-
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block">
-                    Scripture Reference
+                    Scripture Reference (Optional)
                   </label>
                   <input
                     type="text"
                     placeholder="e.g. Isaiah 40:31"
-                    value={reference}
-                    onChange={(e) => setReference(e.target.value)}
+                    value={sharedReference}
+                    onChange={(e) => setSharedReference(e.target.value)}
                     className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-brand-500"
                   />
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block">
-                    Month / Year
+                    Month / Series
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. August 2026"
+                    placeholder="e.g. November 2026"
                     value={month}
                     onChange={(e) => setMonth(e.target.value)}
                     className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-brand-500"
@@ -445,19 +577,28 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
                 </div>
               </div>
 
-              <div className="pt-2 flex justify-end">
+              <div className="pt-2 flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {activeUploadTab === 'upload'
+                    ? `${queuedUploads.length} image${queuedUploads.length === 1 ? '' : 's'} queued`
+                    : 'Direct image link'}
+                </span>
                 <Button
-                  onClick={handleSaveVerse}
-                  disabled={isUploading || (!previewDataUrl && !webUrl)}
-                  className="bg-brand-600 hover:bg-brand-700 text-white rounded-xl h-11 px-6 font-semibold gap-2 shadow-lg shadow-brand-500/20 cursor-pointer"
+                  type="button"
+                  onClick={handleSaveVerses}
+                  disabled={
+                    isSaving ||
+                    (activeUploadTab === 'upload' ? queuedUploads.length === 0 : !webUrl.trim())
+                  }
+                  className="bg-brand-600 hover:bg-brand-700 text-white rounded-xl h-11 px-6 font-semibold gap-2 cursor-pointer"
                 >
-                  {isUploading ? (
+                  {isSaving ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin" /> Saving Wallpaper...
+                      <Loader2 className="h-4 w-4 animate-spin" /> Saving to Workspace...
                     </>
                   ) : (
                     <>
-                      <Sparkles className="h-4 w-4" /> Save Promise Verse Wallpaper
+                      <Check className="h-4 w-4" /> Save to Gallery
                     </>
                   )}
                 </Button>
@@ -467,27 +608,29 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
         </CardContent>
       </Card>
 
-      {/* Promise Verse Library Grid */}
+      {/* Gallery Grid with Reorder + Preview + Slideshow */}
       <div className="space-y-4">
-        <div className="flex justify-between items-center">
+        <div className="flex justify-between items-center gap-3 flex-wrap">
           <div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Calendar className="h-5 w-5 text-brand-500" />
-              Promise Verse Library & History
+              Saved Promise Verse Slides ({verses.length})
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Select any saved wallpaper to preview or project full-screen live to the audience screen.
+              Reorder slides using the arrow buttons or launch any image into the full-screen church slideshow.
             </p>
           </div>
-          <Badge variant="secondary" className="font-mono text-xs">
-            {verses.length} Wallpaper{verses.length === 1 ? '' : 's'}
-          </Badge>
+          {reordering && (
+            <span className="text-xs text-brand-600 dark:text-brand-400 inline-flex items-center gap-1.5">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving order...
+            </span>
+          )}
         </div>
 
-        {isLoading ? (
+        {isLoadingGallery ? (
           <div className="flex justify-center items-center py-16 text-slate-500 gap-2">
             <Loader2 className="h-6 w-6 animate-spin text-brand-500" />
-            <span className="text-sm">Loading promise verse wallpapers...</span>
+            <span className="text-sm">Loading Promise Verse gallery...</span>
           </div>
         ) : verses.length === 0 ? (
           <div className="text-center py-16 bg-white dark:bg-slate-950 rounded-3xl border border-slate-200 dark:border-slate-800 p-8 space-y-3">
@@ -499,31 +642,36 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
                 No Promise Verses Saved Yet
               </p>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                Upload your church's monthly promise verse image wallpaper above. It will persist permanently for reuse.
+                Upload one or multiple promise verse images above to build your church’s reusable slideshow gallery.
               </p>
             </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {verses.map((verse) => (
+            {verses.map((verse, idx) => (
               <Card
-                key={verse.id}
-                className="bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-md hover:shadow-xl transition-all duration-300 group flex flex-col justify-between"
+                key={verse.id || idx}
+                className="bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm hover:shadow-md transition-all duration-200 group flex flex-col justify-between"
               >
-                {/* Image Container */}
                 <div className="relative aspect-video bg-slate-900 overflow-hidden">
                   <img
                     src={verse.imageUrl}
                     alt={verse.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-black/30 opacity-80 group-hover:opacity-90 transition-opacity" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-transparent to-black/35" />
 
-                  {verse.month && (
-                    <Badge className="absolute top-3 left-3 bg-black/60 backdrop-blur-md text-amber-400 border border-amber-500/30 text-[10px] font-mono">
-                      {verse.month}
-                    </Badge>
-                  )}
+                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-xs">
+                    <span className="px-2 py-0.5 rounded-md bg-black/65 text-white font-mono text-[11px] tabular-nums">
+                      Slide {idx + 1}
+                    </span>
+                    {verse.month && (
+                      <span className="px-2 py-0.5 rounded-md bg-black/65 text-amber-300 text-[11px] truncate max-w-[160px]">
+                        {verse.month}
+                      </span>
+                    )}
+                  </div>
 
                   <div className="absolute bottom-3 left-3 right-3 text-white">
                     <h4 className="text-sm font-bold drop-shadow-md truncate">{verse.title}</h4>
@@ -535,12 +683,11 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
                   </div>
                 </div>
 
-                {/* Card Actions */}
-                <CardContent className="p-4 bg-slate-50/50 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                <CardContent className="p-4 bg-slate-50/50 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5">
                   {verse.id && confirmDeleteId === verse.id ? (
-                    <>
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-                        Delete wallpaper?
+                        Delete slide?
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button
@@ -567,28 +714,54 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
                           Cancel
                         </Button>
                       </div>
-                    </>
+                    </div>
                   ) : (
-                    <>
+                    <div className="flex items-center justify-between gap-1.5">
                       <Button
-                        onClick={() => handlePresent(verse)}
-                        className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs h-9 gap-1.5 shadow-md shadow-amber-500/20 cursor-pointer"
+                        type="button"
+                        onClick={() => onPresentVerse?.(verse, verses, idx)}
+                        className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs h-9 gap-1.5 cursor-pointer"
                       >
-                        <Tv className="h-3.5 w-3.5" /> Present Full-Screen
+                        <Tv className="h-3.5 w-3.5" /> Present
                       </Button>
 
                       <div className="flex gap-1">
                         <Button
-                          onClick={() => setSelectedPreview(verse)}
+                          type="button"
+                          onClick={() => handleMoveCard(idx, -1)}
+                          disabled={idx === 0 || reordering}
                           variant="outline"
                           size="icon"
-                          className="h-9 w-9 rounded-xl border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Preview wallpaper"
+                          className="h-9 w-8 rounded-xl border-slate-200 dark:border-slate-800 cursor-pointer disabled:opacity-40"
+                          title="Move earlier"
+                          aria-label={`Move ${verse.title} earlier`}
                         >
-                          <Eye className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                          <ArrowLeft className="h-3.5 w-3.5" />
                         </Button>
-
                         <Button
+                          type="button"
+                          onClick={() => handleMoveCard(idx, 1)}
+                          disabled={idx === verses.length - 1 || reordering}
+                          variant="outline"
+                          size="icon"
+                          className="h-9 w-8 rounded-xl border-slate-200 dark:border-slate-800 cursor-pointer disabled:opacity-40"
+                          title="Move later"
+                          aria-label={`Move ${verse.title} later`}
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          onClick={() => setPreviewIndex(idx)}
+                          variant="outline"
+                          size="icon"
+                          className="h-9 w-8 rounded-xl border-slate-200 dark:border-slate-800 cursor-pointer"
+                          title="Preview slide"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
                           onClick={() => {
                             setEditingVerse(verse);
                             setEditTitle(verse.title);
@@ -597,24 +770,23 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
                           }}
                           variant="outline"
                           size="icon"
-                          className="h-9 w-9 rounded-xl border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Edit metadata"
+                          className="h-9 w-8 rounded-xl border-slate-200 dark:border-slate-800 cursor-pointer"
+                          title="Edit info"
                         >
-                          <Edit3 className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                          <Edit3 className="h-3.5 w-3.5" />
                         </Button>
-
                         <Button
+                          type="button"
                           onClick={() => verse.id && setConfirmDeleteId(verse.id)}
                           variant="outline"
                           size="icon"
-                          className="h-9 w-9 rounded-xl border-slate-200 dark:border-slate-800 hover:bg-rose-500/10 hover:border-rose-500/30 text-rose-500 cursor-pointer"
-                          title="Delete wallpaper"
-                          aria-label={`Delete ${verse.title || 'Promise Verse'}`}
+                          className="h-9 w-8 rounded-xl border-slate-200 dark:border-slate-800 hover:bg-rose-500/10 text-rose-500 cursor-pointer"
+                          title="Delete slide"
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
-                    </>
+                    </div>
                   )}
                 </CardContent>
               </Card>
@@ -623,39 +795,63 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
         )}
       </div>
 
-      {/* Full Resolution Preview Dialog */}
-      <Dialog open={!!selectedPreview} onOpenChange={() => setSelectedPreview(null)}>
+      {/* Preview Slideshow Dialog with Next / Previous Navigation */}
+      <Dialog open={previewIndex !== null} onOpenChange={() => setPreviewIndex(null)}>
         <DialogContent className="max-w-4xl p-0 overflow-hidden bg-slate-950 border-slate-800 text-white rounded-3xl">
-          {selectedPreview && (
+          {activePreviewVerse && previewIndex !== null && (
             <div className="relative flex flex-col">
               <div className="relative aspect-video w-full bg-black flex items-center justify-center">
                 <img
-                  src={selectedPreview.imageUrl}
-                  alt={selectedPreview.title}
+                  src={activePreviewVerse.imageUrl}
+                  alt={activePreviewVerse.title}
+                  referrerPolicy="no-referrer"
                   className="max-h-[75vh] w-full object-contain"
                 />
               </div>
-              <div className="p-5 flex justify-between items-center bg-slate-900 border-t border-slate-800">
-                <div>
-                  <h3 className="text-base font-bold text-white">{selectedPreview.title}</h3>
-                  <p className="text-xs text-amber-400">{selectedPreview.reference || selectedPreview.month}</p>
+              <div className="p-5 flex flex-wrap justify-between items-center gap-3 bg-slate-900 border-t border-slate-800">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-white truncate">
+                    {activePreviewVerse.title}
+                  </h3>
+                  <p className="text-xs text-amber-400 tabular-nums">
+                    Slide {previewIndex + 1} of {verses.length}
+                    {activePreviewVerse.reference ? ` · ${activePreviewVerse.reference}` : ''}
+                  </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
                   <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={previewIndex <= 0}
+                    onClick={() => setPreviewIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : prev))}
+                    className="border-slate-700 text-slate-200 hover:bg-slate-800 rounded-xl text-xs gap-1 cursor-pointer"
+                  >
+                    <ChevronLeft className="h-4 w-4" /> Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={previewIndex >= verses.length - 1}
+                    onClick={() =>
+                      setPreviewIndex((prev) =>
+                        prev !== null && prev < verses.length - 1 ? prev + 1 : prev
+                      )
+                    }
+                    className="border-slate-700 text-slate-200 hover:bg-slate-800 rounded-xl text-xs gap-1 cursor-pointer"
+                  >
+                    Next <ChevronRight className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    type="button"
                     onClick={() => {
-                      handlePresent(selectedPreview);
-                      setSelectedPreview(null);
+                      onPresentVerse?.(activePreviewVerse, verses, previewIndex);
+                      setPreviewIndex(null);
                     }}
                     className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs gap-1.5 cursor-pointer"
                   >
                     <Tv className="h-4 w-4" /> Present Live
-                  </Button>
-                  <Button
-                    onClick={() => setSelectedPreview(null)}
-                    variant="outline"
-                    className="border-slate-700 text-slate-300 hover:bg-slate-800 rounded-xl text-xs cursor-pointer"
-                  >
-                    Close
                   </Button>
                 </div>
               </div>
@@ -668,15 +864,19 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
       <Dialog open={!!editingVerse} onOpenChange={() => setEditingVerse(null)}>
         <DialogContent className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 rounded-3xl">
           <DialogHeader>
-            <DialogTitle className="text-slate-900 dark:text-white">Edit Promise Verse Info</DialogTitle>
+            <DialogTitle className="text-slate-900 dark:text-white">
+              Edit Promise Verse Info
+            </DialogTitle>
             <DialogDescription className="text-xs text-slate-500">
-              Update the title, scripture reference, or month tag.
+              Update the slide title, scripture reference, or month tag.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-3 py-2">
             <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">Title</label>
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                Title
+              </label>
               <input
                 type="text"
                 value={editTitle}
@@ -685,7 +885,9 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
               />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">Scripture Reference</label>
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                Scripture Reference
+              </label>
               <input
                 type="text"
                 value={editReference}
@@ -694,7 +896,9 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
               />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">Month / Year</label>
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                Month / Series
+              </label>
               <input
                 type="text"
                 value={editMonth}
@@ -706,6 +910,7 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
 
           <DialogFooter className="gap-2">
             <Button
+              type="button"
               onClick={() => setEditingVerse(null)}
               variant="outline"
               className="rounded-xl text-xs cursor-pointer"
@@ -713,6 +918,7 @@ export function PromiseVerseManager({ user, canvasTheme, onPresentVerse }: Promi
               Cancel
             </Button>
             <Button
+              type="button"
               onClick={handleUpdate}
               className="bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
             >

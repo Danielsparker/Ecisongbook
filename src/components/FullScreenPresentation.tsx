@@ -16,7 +16,7 @@ import {
   Shuffle,
   Palette
 } from 'lucide-react';
-import { Song, BibleVerse } from '../types';
+import { Song, BibleVerse, PromiseVerseSlideItem } from '../types';
 import { 
   PresentationState, 
   splitLyricsToSlides, 
@@ -38,6 +38,7 @@ interface FullScreenPresentationProps {
   song?: Song | null;
   bibleVerse?: BibleVerse | null;
   promiseVerse?: { title: string; imageUrl: string; reference?: string; month?: string } | null;
+  promiseVerseSlides?: PromiseVerseSlideItem[] | null;
   startSlideIndex?: number;
   canvasTheme: 'light' | 'dark';
   onToggleCanvasTheme: (theme: 'light' | 'dark') => void;
@@ -48,6 +49,7 @@ export function FullScreenPresentation({
   song,
   bibleVerse,
   promiseVerse,
+  promiseVerseSlides,
   startSlideIndex = 0,
   canvasTheme,
   onToggleCanvasTheme,
@@ -84,16 +86,39 @@ export function FullScreenPresentation({
 
   const activeBgTheme = getBackgroundTheme(bgThemeId);
 
+  const effectivePromiseSlides: PromiseVerseSlideItem[] =
+    promiseVerseSlides && promiseVerseSlides.length > 0
+      ? promiseVerseSlides
+      : promiseVerse?.imageUrl
+        ? [promiseVerse]
+        : [];
+
+  const activePromiseSlide =
+    effectivePromiseSlides.length > 0
+      ? effectivePromiseSlides[Math.min(currentSlideIndex, effectivePromiseSlides.length - 1)] ||
+        effectivePromiseSlides[0]
+      : promiseVerse;
+
   // Initialize slides and title
-  const title = song?.title || (bibleVerse ? `${bibleVerse.book} ${bibleVerse.chapter}:${bibleVerse.verse}` : (promiseVerse?.title || 'Tamil Worship Lyrics'));
-  const subtitle = song ? `Song #${song.songNo}` : (bibleVerse ? (bibleVerse.version || 'Holy Bible') : (promiseVerse?.reference || 'Promise Verse'));
+  const title =
+    song?.title ||
+    (bibleVerse
+      ? `${bibleVerse.book} ${bibleVerse.chapter}:${bibleVerse.verse}`
+      : activePromiseSlide?.title || 'Tamil Worship Lyrics');
+  const subtitle = song
+    ? `Song #${song.songNo}`
+    : bibleVerse
+      ? bibleVerse.version || 'Holy Bible'
+      : activePromiseSlide?.reference || 'Promise Verse';
 
   useEffect(() => {
     let generatedSlides: string[] = [];
-    if (song) {
+    if (song && (!promiseVerse && effectivePromiseSlides.length === 0)) {
       generatedSlides = splitLyricsToSlides(song.lyrics);
     } else if (bibleVerse) {
       generatedSlides = [bibleVerse.text];
+    } else if (effectivePromiseSlides.length > 0) {
+      generatedSlides = effectivePromiseSlides.map((s) => s.reference || s.title || 'Promise Verse');
     } else if (promiseVerse) {
       generatedSlides = [promiseVerse.reference || promiseVerse.title || 'Promise Verse'];
     }
@@ -102,10 +127,12 @@ export function FullScreenPresentation({
     const validStartIndex = Math.min(Math.max(0, startSlideIndex), Math.max(0, generatedSlides.length - 1));
     setCurrentSlideIndex(validStartIndex);
 
+    const startPv = effectivePromiseSlides[validStartIndex] || promiseVerse;
+
     // Publish to presentation state for cross-device sync as well
     const state: PresentationState = {
-      title,
-      subtitle,
+      title: startPv?.title || title,
+      subtitle: startPv?.reference || subtitle,
       slides: generatedSlides,
       currentSlideIndex: validStartIndex,
       theme: canvasTheme,
@@ -115,9 +142,10 @@ export function FullScreenPresentation({
       fontFamily: 'font-baloo',
       fontWeight: '700',
       alignment: 'center',
-      activeType: song ? 'song' : (bibleVerse ? 'bible' : (promiseVerse ? 'promiseVerse' : 'custom')),
-      promiseVerseUrl: promiseVerse?.imageUrl || '',
-      promiseVerseReference: promiseVerse?.reference || '',
+      activeType: song && effectivePromiseSlides.length === 0 ? 'song' : (bibleVerse ? 'bible' : (startPv ? 'promiseVerse' : 'custom')),
+      promiseVerseUrl: startPv?.imageUrl || '',
+      promiseVerseReference: startPv?.reference || '',
+      promiseVerseSlides: effectivePromiseSlides,
       isExited: false,
     };
     publishPresentationState(state);
@@ -128,17 +156,26 @@ export function FullScreenPresentation({
         document.documentElement.requestFullscreen().catch(() => {});
       }
     } catch (e) {}
-  }, [song, bibleVerse, promiseVerse, startSlideIndex]);
+  }, [song, bibleVerse, promiseVerse, promiseVerseSlides, startSlideIndex]);
 
   // Sync slide & theme change to external subscribers
   useEffect(() => {
     const current = getPresentationState();
+    const currentPv = effectivePromiseSlides[currentSlideIndex];
     publishPresentationState({
       ...current,
       currentSlideIndex,
       blackScreen,
       theme: canvasTheme,
       backgroundThemeId: bgThemeId,
+      ...(currentPv
+        ? {
+            title: currentPv.title || current.title,
+            subtitle: currentPv.reference || currentPv.month || current.subtitle,
+            promiseVerseUrl: currentPv.imageUrl,
+            promiseVerseReference: currentPv.reference || '',
+          }
+        : {}),
     });
   }, [currentSlideIndex, blackScreen, canvasTheme, bgThemeId]);
 
@@ -240,7 +277,7 @@ export function FullScreenPresentation({
   };
 
   const isLight = canvasTheme === 'light';
-  const isPromiseVerse = !!promiseVerse?.imageUrl;
+  const isPromiseVerse = Boolean(activePromiseSlide?.imageUrl);
 
   const containerBgStyle = blackScreen 
     ? { backgroundColor: '#000000' } 
@@ -502,8 +539,8 @@ export function FullScreenPresentation({
         ) : isPromiseVerse ? (
           <div className="w-full h-full flex items-center justify-center relative">
             <img
-              src={promiseVerse?.imageUrl}
-              alt={promiseVerse?.title || 'Promise Verse Wallpaper'}
+              src={activePromiseSlide?.imageUrl}
+              alt={activePromiseSlide?.title || 'Promise Verse Wallpaper'}
               referrerPolicy="no-referrer"
               className="max-h-[85vh] max-w-[90vw] object-contain rounded-2xl shadow-2xl"
             />

@@ -209,6 +209,7 @@ export function PresentationWindow() {
               activeType: data.activeType || 'song',
               promiseVerseUrl: data.promiseVerseUrl || '',
               promiseVerseReference: data.promiseVerseReference || '',
+              promiseVerseSlides: Array.isArray(data.promiseVerseSlides) ? data.promiseVerseSlides : [],
               isExited: !!data.isExited
             };
             setState(nextState);
@@ -283,14 +284,40 @@ export function PresentationWindow() {
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
         if (currentSlideIndex < slides.length - 1) {
-          const newState = { ...state, currentSlideIndex: currentSlideIndex + 1 };
+          const nextIdx = currentSlideIndex + 1;
+          const nextPv = state.promiseVerseSlides?.[nextIdx];
+          const newState: PresentationState = {
+            ...state,
+            currentSlideIndex: nextIdx,
+            ...(nextPv
+              ? {
+                  title: nextPv.title || state.title,
+                  subtitle: nextPv.reference || nextPv.month || state.subtitle,
+                  promiseVerseUrl: nextPv.imageUrl,
+                  promiseVerseReference: nextPv.reference || '',
+                }
+              : {}),
+          };
           setState(newState);
           publishPresentationState(newState);
         }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (currentSlideIndex > 0) {
-          const newState = { ...state, currentSlideIndex: currentSlideIndex - 1 };
+          const prevIdx = currentSlideIndex - 1;
+          const prevPv = state.promiseVerseSlides?.[prevIdx];
+          const newState: PresentationState = {
+            ...state,
+            currentSlideIndex: prevIdx,
+            ...(prevPv
+              ? {
+                  title: prevPv.title || state.title,
+                  subtitle: prevPv.reference || prevPv.month || state.subtitle,
+                  promiseVerseUrl: prevPv.imageUrl,
+                  promiseVerseReference: prevPv.reference || '',
+                }
+              : {}),
+          };
           setState(newState);
           publishPresentationState(newState);
         }
@@ -405,7 +432,12 @@ export function PresentationWindow() {
   const fontSizeVal = typeof state?.fontSize === 'number' && !isNaN(state.fontSize) ? state.fontSize : (Number(state?.fontSize) || 48);
 
   // Promise verse wallpaper full-screen presentation mode
-  const isPromiseVerse = state?.activeType === 'promiseVerse' && !!state?.promiseVerseUrl;
+  const activePromiseSlide =
+    state?.promiseVerseSlides && state.promiseVerseSlides.length > 0
+      ? state.promiseVerseSlides[Math.min(currentSlideIndex, state.promiseVerseSlides.length - 1)]
+      : null;
+  const activePromiseImageUrl = activePromiseSlide?.imageUrl || state?.promiseVerseUrl || '';
+  const isPromiseVerse = state?.activeType === 'promiseVerse' && Boolean(activePromiseImageUrl);
 
   if (isPromiseVerse) {
     return (
@@ -473,7 +505,7 @@ export function PresentationWindow() {
         ) : (
           <AnimatePresence mode="wait">
             <motion.div 
-              key={state.promiseVerseUrl}
+              key={activePromiseImageUrl}
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0 }}
@@ -481,8 +513,8 @@ export function PresentationWindow() {
               className="w-full h-full flex items-center justify-center relative p-0"
             >
               <img 
-                src={state.promiseVerseUrl} 
-                alt={state.title || 'Monthly Promise Verse'} 
+                src={activePromiseImageUrl} 
+                alt={activePromiseSlide?.title || state.title || 'Monthly Promise Verse'} 
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain"
               />
@@ -496,8 +528,14 @@ export function PresentationWindow() {
             showHeaders ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
-          <div className="truncate max-w-md font-sans font-semibold text-white/90">{state?.title || 'Promise Verse'}</div>
-          <div>Full Screen Wallpaper</div>
+          <div className="truncate max-w-md font-sans font-semibold text-white/90">
+            {activePromiseSlide?.title || state?.title || 'Promise Verse'}
+          </div>
+          <div>
+            {state?.promiseVerseSlides && state.promiseVerseSlides.length > 1
+              ? `Slide ${currentSlideIndex + 1} / ${state.promiseVerseSlides.length}`
+              : 'Full Screen Wallpaper'}
+          </div>
         </div>
       </div>
     );
