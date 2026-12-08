@@ -82,10 +82,12 @@ export function applyRuntimeSeo({
 
   maybeInjectAnalytics(gaId, gscVerification);
 
-  if (isPresentationMode || isControlMode) {
+  if (isPresentationMode || isControlMode || pathname === '/premium/return') {
     const modeTitle = isPresentationMode
       ? `Live Projector Output – ${BRAND_NAME}`
-      : `Presenter Control Center – ${BRAND_NAME}`;
+      : isControlMode
+        ? `Presenter Control Center – ${BRAND_NAME}`
+        : `Payment Verification – ${BRAND_NAME}`;
     document.title = modeTitle;
     upsertMetaTag('name', 'robots', 'noindex, nofollow');
     removeLinkTag('canonical');

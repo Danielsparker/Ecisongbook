@@ -29,6 +29,7 @@ import { presenterManager } from './services/presenterManager';
 import { tcwApiService } from './services/tcwApiService';
 import { premiumService } from './services/premiumService';
 import type { PremiumStatusResponse } from './lib/premiumLifecycle';
+import PremiumReturn from './components/PremiumReturn';
 import { ExternalCopyrightConsentDialog, hasAcknowledgedExternalCopyright } from './components/CopyrightNotice';
 import { Footer } from './components/Footer';
 import { LandingSections } from './components/LandingSections';
@@ -453,6 +454,23 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {}
   };
+
+  if (currentPath === '/premium/return') {
+    return (
+      <PremiumReturn
+        onGoPromiseVerse={() => {
+          setActiveTab('promiseVerse');
+          setCheckoutReturnNotice(true);
+          setCurrentPath('/');
+          try {
+            window.history.pushState({}, '', '/?tab=promiseVerse&checkout=return');
+          } catch {}
+          refreshPremiumStatus();
+        }}
+        onGoHome={navigateToHome}
+      />
+    );
+  }
 
   if (isPresentationMode) {
     return <PresentationWindow />;
