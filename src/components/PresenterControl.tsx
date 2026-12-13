@@ -36,7 +36,8 @@ import {
   Home,
   Globe,
   Loader2,
-  Trash2
+  Trash2,
+  BookmarkPlus
 } from 'lucide-react';
 import { Song, BibleVerse, TCWSongSummary } from '../types';
 import { 
@@ -83,6 +84,9 @@ interface PresenterControlProps {
   onToggleCanvasTheme?: (theme: 'light' | 'dark') => void;
   premiumHasAccess?: boolean;
   onOpenPromiseUpgrade?: () => void;
+  onSaveExternalToMySongs?: (song: Song) => Promise<boolean>;
+  savedSourceIds?: Set<string>;
+  savingSourceId?: string | null;
 }
 
 export function PresenterControl({ 
@@ -94,6 +98,9 @@ export function PresenterControl({
   onToggleCanvasTheme,
   premiumHasAccess = false,
   onOpenPromiseUpgrade,
+  onSaveExternalToMySongs,
+  savedSourceIds,
+  savingSourceId,
 }: PresenterControlProps) {
   const [activeSong, setActiveSong] = useState<Song | null>(initialActiveSong);
   const [activeTab, setActiveTab] = useState<'songs' | 'discover' | 'bible' | 'promiseVerse'>('songs');
@@ -560,32 +567,32 @@ export function PresenterControl({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [presState]);
 
-  // Merge parent songs with session external songs cleanly without duplicates
-  const combinedSongs = useMemo(() => {
+  // Keep personal "My Songs" strictly isolated from transient External Songbook previews
+  const personalSongs = useMemo(() => {
     const seenIds = new Set<string>();
     const list: Song[] = [];
-    for (const s of [...sessionExternalSongs, ...songs]) {
-      const key = s.id || (s.isExternal ? `ext-${s.title}` : `no-${s.songNo}-${s.title}`);
+    for (const s of songs) {
+      const key = s.id || `no-${s.songNo}-${s.title}`;
       if (!seenIds.has(key)) {
         seenIds.add(key);
         list.push(s);
       }
     }
     return list;
-  }, [sessionExternalSongs, songs]);
+  }, [songs]);
 
-  // Filter songs
+  // Filter personal songs
   const filteredSongs = useMemo(() => {
-    if (!searchQuery) return combinedSongs;
+    if (!searchQuery) return personalSongs;
     const lower = searchQuery.toLowerCase();
-    return combinedSongs.filter(s => 
+    return personalSongs.filter(s => 
       (s.title || '').toLowerCase().includes(lower) || 
       (s.transliteration && s.transliteration.toLowerCase().includes(lower)) ||
       (s.genre && s.genre.toLowerCase().includes(lower)) || 
       (s.songNo !== undefined && s.songNo !== null ? s.songNo.toString().includes(lower) : false) ||
       (s.artist && s.artist.toLowerCase().includes(lower))
     );
-  }, [combinedSongs, searchQuery]);
+  }, [personalSongs, searchQuery]);
 
   // Slide navigation (handles lyrics AND Promise Verse slideshow slides)
   const applySlideIndexUpdate = (prev: PresentationState, nextIndex: number): PresentationState => {
@@ -1388,7 +1395,7 @@ export function PresenterControl({
                 }`}
               >
                 <Music className="size-3.5 shrink-0" />
-                <span>Songs</span>
+                <span>My Songs</span>
               </TabsTrigger>
               <TabsTrigger
                 value="discover"
@@ -1472,7 +1479,9 @@ export function PresenterControl({
                   ))}
                   {filteredSongs.length === 0 && (
                     <div className="text-center py-8 space-y-2">
-                      <div className="text-xs text-slate-400">No matching songs in My Songbook</div>
+                      <div className="text-xs text-slate-400">
+                        {searchQuery ? 'No matching personal songs' : 'Your My Songs library is empty'}
+                      </div>
                     </div>
                   )}
                   <button
@@ -1487,8 +1496,8 @@ export function PresenterControl({
                     <Globe className="h-3.5 w-3.5" />
                     <span>
                       {searchQuery
-                        ? `Search "${searchQuery}" in External Songs (TCW)`
-                        : 'Browse External Songs (16,000+ TCW)'}
+                        ? `Search "${searchQuery}" in External Songbook`
+                        : 'Browse External Songbook'}
                     </span>
                   </button>
                 </div>
@@ -1765,8 +1774,40 @@ export function PresenterControl({
               </div>
               <h2 className="text-base font-bold truncate max-w-sm">{presState.title || 'No song selected'}</h2>
             </div>
-            <div className="text-[10px] text-slate-400 font-mono shrink-0">
-              Slide {presState.slides.length > 0 ? presState.currentSlideIndex + 1 : 0} of {presState.slides.length}
+            <div className="flex items-center gap-2 shrink-0">
+              {activeSong?.isExternal && onSaveExternalToMySongs && (() => {
+                const srcId = activeSong.sourceSongId || activeSong.id || activeSong.title;
+                const isSaved = Boolean(savedSourceIds?.has(srcId));
+                const isSaving = savingSourceId === srcId;
+                return (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isSaving || isSaved}
+                    onClick={() => onSaveExternalToMySongs(activeSong)}
+                    className={`h-7 px-2.5 text-[11px] rounded-lg gap-1 cursor-pointer ${
+                      isSaved
+                        ? 'border-emerald-400/50 bg-emerald-500/10 text-emerald-500'
+                        : isLightCanvas
+                          ? 'border-brand-300 text-brand-700 hover:bg-brand-50'
+                          : 'border-brand-700/60 text-brand-300 hover:bg-brand-950/50'
+                    }`}
+                  >
+                    {isSaving ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : isSaved ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <BookmarkPlus className="h-3 w-3" />
+                    )}
+                    <span>{isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save to My Songs'}</span>
+                  </Button>
+                );
+              })()}
+              <div className="text-[10px] text-slate-400 font-mono shrink-0">
+                Slide {presState.slides.length > 0 ? presState.currentSlideIndex + 1 : 0} of {presState.slides.length}
+              </div>
             </div>
           </div>
 

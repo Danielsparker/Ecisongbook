@@ -2,33 +2,41 @@
   "entities": {
     "Song": {
       "title": "Song",
-      "description": "A song with lyrics and metadata.",
+      "description": "A user-owned song with lyrics and metadata.",
       "type": "object",
       "properties": {
         "title": {
           "type": "string",
-          "description": "The title of the song."
+          "description": "The title of the song.",
+          "maxLength": 200
         },
         "songNo": {
           "type": "number",
-          "description": "The unique song number."
+          "description": "The song number in the user's songbook."
         },
         "genre": {
           "type": "string",
-          "description": "The genre of the song."
+          "description": "The genre or category of the song.",
+          "maxLength": 100
         },
         "lyrics": {
           "type": "string",
-          "description": "The full lyrics of the song."
+          "description": "The full lyrics of the song.",
+          "maxLength": 10000
         },
         "submittedBy": {
           "type": "string",
-          "description": "The UID of the user who submitted the song."
+          "description": "The Firebase UID of the user who owns the song."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
           "description": "When the song was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the song was last updated."
         }
       },
       "required": ["title", "songNo", "lyrics", "submittedBy", "createdAt"]
@@ -38,23 +46,23 @@
       "description": "Active presentation state for real-time remote synchronization.",
       "type": "object",
       "properties": {
-        "title": { "type": "string" },
-        "subtitle": { "type": "string" },
-        "slides": { 
-          "type": "array",
-          "items": { "type": "string" }
+        "title": { "type": "string", "maxLength": 1000 },
+        "subtitle": { "type": "string", "maxLength": 500 },
+        "slides": {
+          "type": "array"
         },
         "currentSlideIndex": { "type": "number" },
         "theme": { "type": "string", "enum": ["dark", "light"] },
-        "backgroundThemeId": { "type": "string" },
+        "backgroundThemeId": { "type": "string", "maxLength": 100 },
         "blackScreen": { "type": "boolean" },
         "fontSize": { "type": "number" },
-        "fontFamily": { "type": "string" },
-        "fontWeight": { "type": "string" },
+        "fontFamily": { "type": "string", "maxLength": 100 },
+        "fontWeight": { "type": "string", "maxLength": 50 },
         "alignment": { "type": "string", "enum": ["left", "center", "right"] },
         "activeType": { "type": "string", "enum": ["song", "bible", "promiseVerse", "custom", "none"] },
         "promiseVerseUrl": { "type": "string" },
-        "promiseVerseReference": { "type": "string" },
+        "promiseVerseReference": { "type": "string", "maxLength": 500 },
+        "promiseVerseSlides": { "type": "array" },
         "isExited": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -62,25 +70,38 @@
     },
     "User": {
       "title": "User",
-      "description": "User profile information.",
+      "description": "User profile information with server-protected RBAC role.",
       "type": "object",
       "properties": {
-        "displayName": { "type": "string" },
-        "email": { "type": "string", "format": "email" },
-        "photoURL": { "type": "string" },
-        "role": { "type": "string", "enum": ["user", "contributor", "admin"] }
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 320 },
+        "photoURL": { "type": "string", "maxLength": 2000 },
+        "role": { "type": "string", "enum": ["user", "contributor", "viewer", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["displayName", "email", "role"]
+      "required": ["displayName", "email", "role", "createdAt"]
+    },
+    "GlobalConfig": {
+      "title": "GlobalConfig",
+      "description": "Global application settings managed by verified administrators.",
+      "type": "object",
+      "properties": {
+        "publicSubmissions": { "type": "boolean" }
+      }
     }
   },
   "firestore": {
     "/songs/{songId}": {
       "schema": "Song",
-      "description": "Collection of all songs."
+      "description": "Personal user-owned songs strictly isolated per authenticated user UID."
     },
     "/users/{userId}": {
       "schema": "User",
-      "description": "User profile documents."
+      "description": "User profile documents with owner/admin-only PII visibility."
+    },
+    "/config/{configId}": {
+      "schema": "GlobalConfig",
+      "description": "Application configuration documents writable only by verified admins."
     },
     "/presentation/{docId}": {
       "schema": "Presentation",

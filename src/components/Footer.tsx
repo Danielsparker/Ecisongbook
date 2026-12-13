@@ -76,7 +76,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="inline-flex items-center gap-2 hover:text-brand-600 dark:hover:text-brand-400 transition-colors cursor-pointer"
                 >
                   <Music className="h-3.5 w-3.5" />
-                  <span>My Songbook</span>
+                  <span>My Songs</span>
                 </button>
               </li>
               <li>
@@ -86,7 +86,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="inline-flex items-center gap-2 hover:text-purple-600 dark:hover:text-purple-400 transition-colors cursor-pointer"
                 >
                   <Globe className="h-3.5 w-3.5" />
-                  <span>Discover Songs (16K+)</span>
+                  <span>External Songbook</span>
                 </button>
               </li>
               <li>

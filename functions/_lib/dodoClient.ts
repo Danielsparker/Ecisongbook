@@ -4,7 +4,8 @@ import type { BillingPlan } from '../../src/lib/premiumLifecycle';
 import type { BackendEnv, CreateCheckoutResult, CustomerPortalResult, DodoGateway } from './types';
 
 function resolveDodoEnvironment(raw?: string): 'test_mode' | 'live_mode' {
-  return raw?.trim() === 'live_mode' ? 'live_mode' : 'test_mode';
+  const normalized = (raw || '').trim().toLowerCase();
+  return normalized === 'live_mode' || normalized === 'live' ? 'live_mode' : 'test_mode';
 }
 
 export function createDodoGateway(env: BackendEnv): DodoGateway {
@@ -53,14 +54,16 @@ export function createDodoGateway(env: BackendEnv): DodoGateway {
       firebaseUid,
     }): Promise<CreateCheckoutResult> {
       const client = createClient();
+      const cleanEmail = (customerEmail || '').trim();
+      const cleanName = (customerName || '').trim();
       const session = await client.checkoutSessions.create({
         product_cart: [{ product_id: productId, quantity: 1 }],
         billing_currency: 'INR',
-        ...(customerEmail
+        ...(cleanEmail
           ? {
               customer: {
-                email: customerEmail,
-                name: customerName || customerEmail.split('@')[0],
+                email: cleanEmail,
+                name: cleanName || cleanEmail.split('@')[0],
               },
             }
           : {}),

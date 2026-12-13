@@ -5,7 +5,11 @@ export interface Song {
   genre: string;
   lyrics: string;
   submittedBy: string;
-  createdAt: any; // Firestore Timestamp
+  createdAt: any; // Firestore Timestamp or ISO string
+  updatedAt?: any;
+  storageBackend?: 'supabase' | 'firestore';
+  sourceSongId?: string | null;
+  legacyFirestoreId?: string | null;
   isExternal?: boolean;
   source?: string;
   sourceUrl?: string;
@@ -86,7 +90,7 @@ export interface UserProfile {
   displayName: string;
   email: string;
   photoURL?: string;
-  role: 'user' | 'admin';
+  role: 'user' | 'contributor' | 'viewer' | 'admin';
 }
 
 export interface PromiseVerse {
@@ -108,4 +112,3 @@ export interface PromiseVerseSlideItem {
   month?: string;
   imageUrl: string;
 }
-

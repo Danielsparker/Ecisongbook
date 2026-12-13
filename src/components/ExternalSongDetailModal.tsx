@@ -14,7 +14,9 @@ import {
   Check,
   Copy,
   Info,
-  Presentation
+  Presentation,
+  BookmarkPlus,
+  Loader2
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TCWSongDetail, Song } from '../types';
@@ -32,6 +34,9 @@ interface ExternalSongDetailModalProps {
   slug: string;
   onClose: () => void;
   onPresent: (song: Song) => void;
+  onSaveToMySongs?: (song: Song) => Promise<boolean>;
+  isSavedInMySongs?: boolean;
+  isSavingToMySongs?: boolean;
   isDarkMode?: boolean;
 }
 
@@ -39,6 +44,9 @@ export const ExternalSongDetailModal: React.FC<ExternalSongDetailModalProps> = (
   slug,
   onClose,
   onPresent,
+  onSaveToMySongs,
+  isSavedInMySongs = false,
+  isSavingToMySongs = false,
   isDarkMode = false
 }) => {
   const [loading, setLoading] = useState(true);
@@ -48,6 +56,7 @@ export const ExternalSongDetailModal: React.FC<ExternalSongDetailModalProps> = (
   const [copied, setCopied] = useState(false);
   const [showCopyrightModal, setShowCopyrightModal] = useState(false);
   const [pendingExportFormat, setPendingExportFormat] = useState<'PDF' | 'PPT' | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -71,7 +80,7 @@ export const ExternalSongDetailModal: React.FC<ExternalSongDetailModalProps> = (
     return () => {
       isMounted = false;
     };
-  }, [slug]);
+  }, [slug, retryNonce]);
 
   const handleCopyLyrics = () => {
     if (!songDetail) return;
@@ -90,6 +99,12 @@ export const ExternalSongDetailModal: React.FC<ExternalSongDetailModalProps> = (
     if (!songDetail) return;
     const normalized = tcwApiService.normalizeTCWSong(songDetail);
     onPresent(normalized);
+  };
+
+  const handleSaveToMySongs = async () => {
+    if (!songDetail || !onSaveToMySongs || isSavingToMySongs) return;
+    const normalized = tcwApiService.normalizeTCWSong(songDetail);
+    await onSaveToMySongs(normalized);
   };
 
   const handleConfirmExport = () => {
@@ -172,7 +187,7 @@ export const ExternalSongDetailModal: React.FC<ExternalSongDetailModalProps> = (
           {error && (
             <div className="p-6 text-center space-y-3 bg-red-50 dark:bg-red-950/30 rounded-xl border border-red-200 dark:border-red-900">
               <p className="text-red-600 dark:text-red-400 font-medium">{error}</p>
-              <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
+              <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
                 Try Again
               </Button>
             </div>
@@ -358,6 +373,29 @@ export const ExternalSongDetailModal: React.FC<ExternalSongDetailModalProps> = (
           ) : <div />}
 
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {onSaveToMySongs && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading || !songDetail || isSavingToMySongs || isSavedInMySongs}
+                onClick={handleSaveToMySongs}
+                className={`rounded-xl gap-1.5 ${
+                  isSavedInMySongs
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300 hover:bg-brand-50 dark:hover:bg-brand-950/40'
+                }`}
+              >
+                {isSavingToMySongs ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : isSavedInMySongs ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                )}
+                <span>{isSavingToMySongs ? 'Saving...' : isSavedInMySongs ? 'Saved in My Songs' : 'Save to My Songs'}</span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileText, Presentation, Pencil, Trash2, Copy, Check, ExternalLink, Info } from 'lucide-react';
+import { FileText, Presentation, Pencil, Trash2, Copy, Check, ExternalLink, Info, BookmarkPlus, Loader2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Song } from '../types';
@@ -19,9 +19,22 @@ interface LyricsModalProps {
   onPresent: (song: Song) => void;
   onEdit?: (song: Song) => void;
   onDelete?: (song: Song) => void;
+  onSaveToMySongs?: (song: Song) => Promise<boolean>;
+  isSavedInMySongs?: boolean;
+  isSavingToMySongs?: boolean;
 }
 
-export function LyricsModal({ song, isOpen, onClose, onPresent, onEdit, onDelete }: LyricsModalProps) {
+export function LyricsModal({
+  song,
+  isOpen,
+  onClose,
+  onPresent,
+  onEdit,
+  onDelete,
+  onSaveToMySongs,
+  isSavedInMySongs = false,
+  isSavingToMySongs = false,
+}: LyricsModalProps) {
   const [copied, setCopied] = useState(false);
   const [showCopyrightModal, setShowCopyrightModal] = useState(false);
   const [pendingExportFormat, setPendingExportFormat] = useState<'PDF' | 'PPT' | null>(null);
@@ -201,6 +214,29 @@ export function LyricsModal({ song, isOpen, onClose, onPresent, onEdit, onDelete
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 justify-end">
+            {song.isExternal && onSaveToMySongs && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isSavingToMySongs || isSavedInMySongs}
+                onClick={() => onSaveToMySongs(song)}
+                className={`gap-2 rounded-xl ${
+                  isSavedInMySongs
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300 hover:bg-brand-50 dark:hover:bg-brand-950/40'
+                }`}
+              >
+                {isSavingToMySongs ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isSavedInMySongs ? (
+                  <Check className="h-4 w-4" />
+                ) : (
+                  <BookmarkPlus className="h-4 w-4" />
+                )}
+                {isSavingToMySongs ? 'Saving...' : isSavedInMySongs ? 'Saved in My Songs' : 'Save to My Songs'}
+              </Button>
+            )}
             <Button 
               variant="outline" 
               size="sm" 

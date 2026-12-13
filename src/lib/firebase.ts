@@ -7,6 +7,33 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function getFirebaseAuthErrorMessage(error: unknown): string {
+  const code = (error as any)?.code ? String((error as any).code) : '';
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return hostname
+        ? `Sign-in is blocked because "${hostname}" is not in Firebase Authorized Domains. Add "${hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`
+        : 'Sign-in is blocked because this domain is not in Firebase Authorized Domains.';
+    case 'auth/popup-blocked':
+      return 'The Google sign-in popup was blocked by your browser. Please allow popups for this site and click Sign In again.';
+    case 'auth/popup-closed-by-user':
+      return 'The sign-in popup closed before completing Google sign-in. Please allow popups and try again.';
+    case 'auth/cancelled-popup-request':
+      return 'A previous sign-in request was cancelled. Click Sign In to try again.';
+    case 'auth/operation-not-allowed':
+      return 'Google Sign-In is not enabled for this Firebase project yet.';
+    case 'auth/network-request-failed':
+      return 'Network error while reaching Google Sign-In. Please check your connection and try again.';
+    default: {
+      const msg = error instanceof Error ? error.message : String(error || '');
+      return msg || 'Unable to sign in with Google right now. Please try again.';
+    }
+  }
+}
 
 // Test Firestore connection on boot as per Firebase guidelines
 export async function testFirestoreConnection(): Promise<boolean> {
@@ -33,7 +60,7 @@ let loginInProgress = false;
 export const loginWithGoogle = async () => {
   if (loginInProgress) {
     console.warn("Login already in progress");
-    return;
+    return null;
   }
   
   loginInProgress = true;
@@ -41,27 +68,33 @@ export const loginWithGoogle = async () => {
     const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     const user = result.user;
     
-    // Create/Update user profile
-    const userRef = doc(db, 'users', user.uid);
-    const userSnap = await getDoc(userRef);
-    
-    if (!userSnap.exists()) {
-      await setDoc(userRef, {
-        displayName: user.displayName,
-        email: user.email,
-        photoURL: user.photoURL,
-        role: 'user',
-        createdAt: serverTimestamp()
-      });
+    // Create user profile document non-blockingly so Firestore validation issues never abort Auth
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const userSnap = await getDoc(userRef);
+      
+      if (!userSnap.exists() && user.email) {
+        const safeDisplayName = (
+          (user.displayName && user.displayName.trim()) ||
+          user.email.split('@')[0] ||
+          'Worshipper'
+        ).slice(0, 99);
+        await setDoc(userRef, {
+          displayName: safeDisplayName,
+          email: user.email,
+          photoURL: user.photoURL || '',
+          role: 'user',
+          createdAt: serverTimestamp()
+        });
+      }
+    } catch (profileErr) {
+      console.warn("User profile sync skipped after sign-in:", profileErr);
     }
     return user;
   } catch (error: any) {
-    if (error.code === 'auth/popup-blocked') {
-      alert("The login popup was blocked by your browser. Please allow popups for this site and try again.");
-    } else if (error.code === 'auth/cancelled-popup-request') {
-      console.log("A previous login request was cancelled.");
-    } else if (error.code === 'auth/popup-closed-by-user') {
-      console.log("Login popup closed by user.");
+    const code = error?.code ? String(error.code) : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/unauthorized-domain') {
+      console.warn("Sign-in notice:", code, error?.message || '');
     } else {
       console.error("Login failed:", error);
     }

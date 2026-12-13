@@ -99,12 +99,15 @@ export function SettingsDialog({
   };
 
   const handleAddContributor = async () => {
-    if (!contributorEmail.trim() || actionLoading) return;
+    const trimmed = contributorEmail.trim();
+    if (!trimmed || actionLoading) return;
     setActionLoading(true);
     try {
       const usersRef = collection(db, 'users');
-      const q = query(usersRef, where('email', '==', contributorEmail.trim()));
-      const querySnapshot = await getDocs(q);
+      let querySnapshot = await getDocs(query(usersRef, where('email', '==', trimmed)));
+      if (querySnapshot.empty && trimmed.toLowerCase() !== trimmed) {
+        querySnapshot = await getDocs(query(usersRef, where('email', '==', trimmed.toLowerCase())));
+      }
       
       if (querySnapshot.empty) {
         alert("User not found. They must sign in to the app at least once first.");

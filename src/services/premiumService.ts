@@ -35,7 +35,16 @@ async function getRequiredAuthHeaders(): Promise<Record<string, string>> {
 }
 
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
-  const payload = await response.json().catch(() => ({}));
+  const rawText = await response.text().catch(() => '');
+  let payload: any = null;
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      payload = null;
+    }
+  }
+
   if (!response.ok) {
     const message =
       (payload && typeof payload.error === 'string' && payload.error) ||
@@ -47,6 +56,11 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
     }
     throw err;
   }
+
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Checkout API returned an unexpected response. Please verify backend deployment.');
+  }
+
   return payload as T;
 }
 

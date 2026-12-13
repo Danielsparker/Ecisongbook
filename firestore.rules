@@ -1,36 +1,28 @@
-// ===============================================================
-// Assumed Data Model
-// ===============================================================
-//
-// Collection: songs
-// Document ID: auto-generated
-// Fields:
-//   - title: string (required) - Song title
-//   - songNo: number (required) - Unique song number
-//   - genre: string (required) - Song genre
-//   - lyrics: string (required, max 10000 chars) - Full lyrics
-//   - submittedBy: string (required) - UID of the submitter
-//   - createdAt: timestamp (required) - Creation time
-//
-// Collection: users
-// Document ID: userId (auth.uid)
-// Fields:
-//   - displayName: string (required)
-//   - email: string (required)
-//   - photoURL: string (optional)
-//   - role: string (required, enum: ['user', 'admin', 'contributor', 'viewer'])
-//   - createdAt: timestamp (required)
-//
-// ===============================================================
-
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     // ===============================================================
     // Helper Functions
     // ===============================================================
-    
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -40,36 +32,67 @@ service cloud.firestore {
     }
 
     function isDocOwner() {
-      return isAuthenticated() && request.auth.uid == resource.data.submittedBy;
+      return isAuthenticated() && request.auth.uid == existing().submittedBy;
+    }
+
+    function isEmailVerifiedAdmin() {
+      return isAuthenticated() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'danieldec996@gmail.com';
+    }
+
+    function isAdmin() {
+      return isEmailVerifiedAdmin() ||
+             (isAuthenticated() &&
+              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
     }
 
     function isValidEmail(email) {
-      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+      return email is string &&
+             email.size() > 3 &&
+             email.size() <= 320 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
     }
 
     function isValidUser(data) {
-      return data.keys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'createdAt']) &&
-             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 100 &&
-             data.email is string && isValidEmail(data.email) &&
+      return data.keys().hasAll(['displayName', 'email', 'role', 'createdAt']) &&
+             data.keys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'createdAt']) &&
+             data.displayName is string &&
+             data.displayName.size() > 0 &&
+             data.displayName.size() <= 100 &&
+             isValidEmail(data.email) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2000)) &&
              data.role in ['user', 'admin', 'contributor', 'viewer'] &&
              data.createdAt is timestamp;
     }
 
     function isValidSong(data) {
-      return data.keys().hasOnly(['title', 'songNo', 'genre', 'lyrics', 'submittedBy', 'createdAt', 'updatedAt']) &&
-             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
-             data.songNo is int && data.songNo > 0 &&
-             (!('genre' in data) || (data.genre is string && data.genre.size() >= 0 && data.genre.size() < 100)) &&
-             data.lyrics is string && data.lyrics.size() > 0 && data.lyrics.size() < 10000 &&
+      return data.keys().hasAll(['title', 'songNo', 'lyrics', 'submittedBy', 'createdAt']) &&
+             data.keys().hasOnly(['title', 'songNo', 'genre', 'lyrics', 'submittedBy', 'createdAt', 'updatedAt']) &&
+             data.title is string &&
+             data.title.size() > 0 &&
+             data.title.size() <= 200 &&
+             data.songNo is int &&
+             data.songNo > 0 &&
+             (!('genre' in data) || (data.genre is string && data.genre.size() <= 100)) &&
+             data.lyrics is string &&
+             data.lyrics.size() > 0 &&
+             data.lyrics.size() <= 10000 &&
              data.submittedBy is string &&
+             data.submittedBy.size() > 0 &&
+             data.submittedBy.size() <= 128 &&
              data.createdAt is timestamp &&
              (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidPresentation(data) {
-      return data.keys().hasOnly(['title', 'subtitle', 'slides', 'currentSlideIndex', 'theme', 'backgroundThemeId', 'blackScreen', 'fontSize', 'fontFamily', 'fontWeight', 'alignment', 'activeType', 'promiseVerseUrl', 'promiseVerseReference', 'promiseVerseSlides', 'isExited', 'updatedAt']) &&
+      return data.keys().hasAll(['title', 'slides', 'currentSlideIndex', 'theme', 'blackScreen', 'fontSize', 'fontFamily', 'alignment', 'activeType', 'updatedAt']) &&
+             data.keys().hasOnly(['title', 'subtitle', 'slides', 'currentSlideIndex', 'theme', 'backgroundThemeId', 'blackScreen', 'fontSize', 'fontFamily', 'fontWeight', 'alignment', 'activeType', 'promiseVerseUrl', 'promiseVerseReference', 'promiseVerseSlides', 'isExited', 'updatedAt']) &&
              data.title is string && data.title.size() <= 1000 &&
              data.slides is list && data.slides.size() <= 500 &&
+             (data.slides.size() == 0 || data.slides[0] is string) &&
              data.currentSlideIndex is int &&
              data.theme in ['dark', 'light'] &&
              data.blackScreen is bool &&
@@ -77,60 +100,88 @@ service cloud.firestore {
              data.fontFamily is string && data.fontFamily.size() <= 100 &&
              data.alignment in ['left', 'center', 'right'] &&
              data.activeType in ['song', 'bible', 'promiseVerse', 'custom', 'none'] &&
-             data.updatedAt is string &&
+             data.updatedAt is string && data.updatedAt.size() <= 100 &&
              (!('backgroundThemeId' in data) || (data.backgroundThemeId is string && data.backgroundThemeId.size() <= 100)) &&
              (!('fontWeight' in data) || (data.fontWeight is string && data.fontWeight.size() <= 50)) &&
              (!('promiseVerseUrl' in data) || (data.promiseVerseUrl is string && data.promiseVerseUrl.size() <= 1000000)) &&
              (!('promiseVerseReference' in data) || (data.promiseVerseReference is string && data.promiseVerseReference.size() <= 500)) &&
-             (!('promiseVerseSlides' in data) || (data.promiseVerseSlides is list && data.promiseVerseSlides.size() <= 50)) &&
+             (!('promiseVerseSlides' in data) || (data.promiseVerseSlides is list && data.promiseVerseSlides.size() <= 50 && (data.promiseVerseSlides.size() == 0 || data.promiseVerseSlides[0] is map))) &&
              (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 500)) &&
              (!('isExited' in data) || data.isExited is bool);
     }
 
-    function isAdmin() {
-      return isAuthenticated() && 
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
-    }
-
-    function isContributor() {
-      return isAuthenticated() && 
-             (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'contributor' ||
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'viewer');
+    function isValidGlobalConfig(data) {
+      return data.keys().hasOnly(['publicSubmissions']) &&
+             (!('publicSubmissions' in data) || data.publicSubmissions is bool);
     }
 
     // ===============================================================
-    // Rules
+    // Collection Rules
     // ===============================================================
 
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == 'user';
-      allow update: if (isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == resource.data.role) || isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+                    isOwner(userId) &&
+                    isValidUser(incoming()) &&
+                    incoming().createdAt == request.time &&
+                    (incoming().role == 'user' || isEmailVerifiedAdmin());
+      allow update: if isValidId(userId) &&
+                    isValidUser(incoming()) &&
+                    incoming().email == existing().email &&
+                    incoming().createdAt == existing().createdAt && (
+                      (isOwner(userId) &&
+                       incoming().role == existing().role &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL'])) ||
+                      (isAdmin() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'role']))
+                    );
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     match /metadata/{metaId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(metaId);
+      allow list: if false;
+      allow write: if isValidId(metaId) && isAdmin();
     }
 
     match /config/{configId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(configId);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(configId) && isAdmin() && isValidGlobalConfig(incoming());
+      allow delete: if isValidId(configId) && isAdmin();
     }
 
     match /songs/{songId} {
-      allow read: if true; // Publicly readable as per lyrics site requirement
-      allow create: if isValidSong(request.resource.data) && 
-                    (get(/databases/$(database)/documents/config/global).data.publicSubmissions == true || (isAuthenticated() && (isAdmin() || isContributor())));
-      allow update: if isValidSong(request.resource.data) &&
-                    (get(/databases/$(database)/documents/config/global).data.publicSubmissions == true || (isAuthenticated() && (isAdmin() || isContributor() || isDocOwner())));
-      allow delete: if (get(/databases/$(database)/documents/config/global).data.publicSubmissions == true || (isAuthenticated() && (isAdmin() || isContributor() || isDocOwner())));
+      allow get: if isValidId(songId) &&
+                 isAuthenticated() &&
+                 (existing().submittedBy == request.auth.uid || isAdmin());
+      allow list: if isAuthenticated() &&
+                  (existing().submittedBy == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() &&
+                    isValidId(songId) &&
+                    isValidSong(incoming()) &&
+                    incoming().submittedBy == request.auth.uid &&
+                    incoming().createdAt == request.time;
+      allow update: if isAuthenticated() &&
+                    isValidId(songId) &&
+                    isValidSong(incoming()) &&
+                    (isDocOwner() || isAdmin()) &&
+                    incoming().submittedBy == existing().submittedBy &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['title', 'songNo', 'genre', 'lyrics', 'updatedAt']);
+      allow delete: if isAuthenticated() &&
+                    isValidId(songId) &&
+                    (isDocOwner() || isAdmin());
     }
 
     match /presentation/{docId} {
-      allow read: if true;
-      allow write: if isValidPresentation(request.resource.data);
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create, update: if isValidId(docId) && isValidPresentation(incoming());
+      allow delete: if isValidId(docId) && isAdmin();
     }
 
     match /promiseVerses/{docId} {

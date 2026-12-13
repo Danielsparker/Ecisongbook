@@ -1,29 +1,34 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { 
-  Search, 
-  Globe, 
-  Tv, 
-  Music, 
-  Mic2, 
-  Disc, 
-  ChevronLeft, 
-  ChevronRight, 
+import {
+  Search,
+  Globe,
+  Tv,
+  Music,
+  Mic2,
+  Disc,
+  ChevronLeft,
+  ChevronRight,
   RotateCcw,
   Sparkles,
   ExternalLink,
-  Layers,
   Info,
   Loader2,
-  FileText
+  FileText,
+  BookmarkPlus,
+  Check,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TCWSongSummary, Song } from '../types';
 import { tcwApiService, TCWFilters } from '../services/tcwApiService';
+import { songbookService } from '../services/songbookService';
 import { ExternalSongDetailModal } from './ExternalSongDetailModal';
 import { CopyrightNoticeModal, CopyrightInfoIconButton, SongSourceBadge } from './CopyrightNotice';
 
 interface DiscoverSongsProps {
   onPresentSong: (song: Song) => void;
+  onSaveToMySongs?: (song: Song) => Promise<boolean>;
+  savedSourceIds?: Set<string>;
+  savingSourceId?: string | null;
   isDarkMode?: boolean;
 }
 
@@ -36,12 +41,15 @@ const SUGGESTIONS = [
   'Berchmans',
   'Paul Thangiah',
   'worship',
-  'Aaradhanai'
+  'Aaradhanai',
 ];
 
 export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
   onPresentSong,
-  isDarkMode = false
+  onSaveToMySongs,
+  savedSourceIds,
+  savingSourceId,
+  isDarkMode = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -53,19 +61,21 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [songs, setSongs] = useState<TCWSongSummary[]>([]);
+  const [sharedDbSongs, setSharedDbSongs] = useState<Song[]>([]);
   const [totalSongs, setTotalSongs] = useState<number | undefined>(undefined);
   const [totalPages, setTotalPages] = useState<number | undefined>(undefined);
 
   // Selected song for details modal
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [loadingSlug, setLoadingSlug] = useState<string | null>(null);
+  const [savingSlug, setSavingSlug] = useState<string | null>(null);
   const [showCopyrightModal, setShowCopyrightModal] = useState(false);
 
   // Debounce search query
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedQuery(searchQuery);
-      setPage(1); // reset to page 1 on query change
+      setPage(1);
     }, 400);
 
     return () => clearTimeout(handler);
@@ -82,12 +92,16 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
         letter: selectedLetter || undefined,
       };
 
-      const res = await tcwApiService.searchSongs(debouncedQuery, page, 50, filters);
-      setSongs(res.songs || []);
-      setTotalSongs(res.total ?? (res.count ? res.count : undefined));
-      setTotalPages(res.pages);
+      const [tcwRes, supabaseShared] = await Promise.all([
+        tcwApiService.searchSongs(debouncedQuery, page, 50, filters),
+        songbookService.listSharedSupabaseSongs(debouncedQuery || selectedLetter || undefined).catch(() => []),
+      ]);
+      setSongs(tcwRes.songs || []);
+      setSharedDbSongs(supabaseShared);
+      setTotalSongs(tcwRes.total ?? (tcwRes.count ? tcwRes.count : undefined));
+      setTotalPages(tcwRes.pages);
     } catch (err: any) {
-      setError(err.message || 'Failed to load songs from Tamil Christian World');
+      setError(err.message || 'Failed to load songs from External Songbook');
       setSongs([]);
     } finally {
       setLoading(false);
@@ -130,6 +144,20 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
     }
   };
 
+  const handleSaveExternalSummary = async (slug: string) => {
+    if (!onSaveToMySongs) return;
+    try {
+      setSavingSlug(slug);
+      const detail = await tcwApiService.getSongDetail(slug);
+      const normalized = tcwApiService.normalizeTCWSong(detail);
+      await onSaveToMySongs(normalized);
+    } catch (e: any) {
+      alert(`Could not save song to My Songs: ${e.message}`);
+    } finally {
+      setSavingSlug(null);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Top Banner & Header */}
@@ -137,16 +165,16 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
         <div className="relative z-10 max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 backdrop-blur-md text-xs font-semibold text-purple-200 border border-white/15">
             <Globe className="w-3.5 h-3.5 text-purple-300" />
-            <span>Tamil Christian World Live Catalogue</span>
+            <span>External Songbook · Shared Read-Only Catalogue</span>
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
 
           <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight">
-            Discover Over 16,000+ Tamil Christian Songs
+            External Songbook (16,000+ Tamil Christian Songs)
           </h1>
 
           <p className="text-sm sm:text-base text-purple-200/90 leading-relaxed">
-            Search songs across Tamil script and English transliteration. Preview lyrics, chords, and instantly present them live on your church display without cluttering your private songbook.
+            Browse and search the shared read-only Tamil Christian song catalogue, preview full lyrics &amp; chords, present live, or click <strong>Save to My Songs</strong> to keep your own independent editable copy.
           </p>
 
           {/* Quick Search Suggestions */}
@@ -169,21 +197,19 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
           </div>
         </div>
 
-        {/* Decorative background glow */}
         <div className="absolute -right-10 -bottom-10 w-80 h-80 rounded-full bg-purple-500/20 blur-3xl pointer-events-none" />
       </div>
 
       {/* Search Bar & Filters Section */}
       <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          {/* Main Search Input */}
           <div className="relative flex-1">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search by song title or lyrics in Tamil (இயேசு) or English (jesus)..."
+              placeholder="Search External Songbook in Tamil (இயேசு) or English (jesus)..."
               className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/50"
             />
             {searchQuery && (
@@ -196,7 +222,6 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
             )}
           </div>
 
-          {/* Quick Toggle Filters */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => {
@@ -265,10 +290,10 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
       <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
         <div>
           {loading ? (
-            <span>Searching catalogue...</span>
+            <span>Searching External Songbook...</span>
           ) : (
             <span>
-              Found {songs.length} song{songs.length !== 1 ? 's' : ''} 
+              Found {songs.length + sharedDbSongs.length} song{songs.length + sharedDbSongs.length !== 1 ? 's' : ''}
               {totalSongs ? ` (out of ${totalSongs.toLocaleString()} total)` : ''}
               {debouncedQuery && <span> for "<strong className="text-slate-700 dark:text-slate-200">{debouncedQuery}</strong>"</span>}
             </span>
@@ -298,12 +323,86 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
         )}
       </div>
 
+      {/* Shared Read-Only Supabase Catalogue Section (if shared song rows exist in eci_songbook) */}
+      {!loading && sharedDbSongs.length > 0 && (
+        <div className="space-y-3">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
+            Shared Hymnal Catalogue ({sharedDbSongs.length})
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {sharedDbSongs.map((extSong) => {
+              const sourceId = extSong.id || extSong.title;
+              const isSaved = Boolean(savedSourceIds?.has(sourceId));
+              const isSaving = savingSourceId === sourceId;
+              return (
+                <div
+                  key={sourceId}
+                  onClick={() => onPresentSong(extSong)}
+                  className="group relative p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-purple-500 shadow-sm hover:shadow-lg transition-all cursor-pointer flex flex-col justify-between"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <SongSourceBadge isExternal />
+                      {extSong.songNo > 0 && (
+                        <span className="text-xs font-mono text-slate-400">#{extSong.songNo}</span>
+                      )}
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-white font-tamil line-clamp-1">
+                      {extSong.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                      {extSong.lyrics.slice(0, 110)}...
+                    </p>
+                  </div>
+                  <div className="pt-4 mt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
+                    {onSaveToMySongs && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isSaved ? 'secondary' : 'outline'}
+                        disabled={isSaving || isSaved}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await onSaveToMySongs(extSong);
+                        }}
+                        className="rounded-xl h-8 px-3 text-xs gap-1.5 flex-1 justify-center"
+                      >
+                        {isSaving ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isSaved ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isSaved ? 'Saved in My Songs' : 'Save to My Songs'}</span>
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPresentSong(extSong);
+                      }}
+                      className="rounded-xl h-8 px-3 text-xs gap-1.5 bg-purple-600 hover:bg-purple-700 text-white"
+                    >
+                      <Tv className="w-3.5 h-3.5" />
+                      <span>Present</span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Loading State */}
       {loading && (
         <div className="py-20 flex flex-col items-center justify-center space-y-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="w-10 h-10 border-4 border-purple-500 border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-            Searching Tamil Christian World songs...
+            Searching External Songbook...
           </p>
         </div>
       )}
@@ -319,7 +418,7 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
       )}
 
       {/* Empty State */}
-      {!loading && !error && songs.length === 0 && (
+      {!loading && !error && songs.length === 0 && sharedDbSongs.length === 0 && (
         <div className="py-16 text-center space-y-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8">
           <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto text-slate-400">
             <Search className="w-6 h-6" />
@@ -339,106 +438,139 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
       {/* Song Cards Grid */}
       {!loading && !error && songs.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {songs.map(song => (
-            <div
-              key={song.slug}
-              onClick={() => handleSongClick(song.slug)}
-              className="group relative p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-purple-500 dark:hover:border-purple-500 shadow-sm hover:shadow-lg transition-all cursor-pointer flex flex-col justify-between"
-            >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-1 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <SongSourceBadge isExternal />
-                      <CopyrightInfoIconButton
-                        onClick={e => {
-                          e.stopPropagation();
-                          setShowCopyrightModal(true);
-                        }}
-                      />
-                      {loadingSlug === song.slug && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-purple-600 dark:text-purple-400 animate-pulse">
-                          <Loader2 className="w-3 h-3 animate-spin" /> Opening Control Center...
+          {songs.map(song => {
+            const sourceId = `tcw-${song.slug}`;
+            const isSaved = Boolean(savedSourceIds?.has(sourceId));
+            const isSaving = savingSlug === song.slug || savingSourceId === sourceId;
+
+            return (
+              <div
+                key={song.slug}
+                onClick={() => handleSongClick(song.slug)}
+                className="group relative p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-purple-500 dark:hover:border-purple-500 shadow-sm hover:shadow-lg transition-all cursor-pointer flex flex-col justify-between"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <SongSourceBadge isExternal />
+                        <CopyrightInfoIconButton
+                          onClick={e => {
+                            e.stopPropagation();
+                            setShowCopyrightModal(true);
+                          }}
+                        />
+                        {loadingSlug === song.slug && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-purple-600 dark:text-purple-400 animate-pulse">
+                            <Loader2 className="w-3 h-3 animate-spin" /> Opening Control Center...
+                          </span>
+                        )}
+                      </div>
+                      <h3
+                        className="text-lg font-bold text-slate-900 dark:text-white font-tamil group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors line-clamp-1 hover:underline"
+                        title="Click to present lyrics in Control Center"
+                      >
+                        {song.title_ta}
+                      </h3>
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 capitalize line-clamp-1">
+                        {song.title_en}
+                      </p>
+                    </div>
+
+                    {song.has_media && (
+                      <span
+                        className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 shrink-0"
+                        title="Video available"
+                      >
+                        <Tv className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Artist & Album */}
+                  {(song.artist || song.album) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
+                      {song.artist && (
+                        <span className="flex items-center gap-1">
+                          <Mic2 className="w-3 h-3 text-purple-500" />
+                          <span className="line-clamp-1">{song.artist}</span>
+                        </span>
+                      )}
+                      {song.album && (
+                        <span className="flex items-center gap-1">
+                          <Disc className="w-3 h-3 text-purple-500" />
+                          <span className="line-clamp-1">{song.album}</span>
                         </span>
                       )}
                     </div>
-                    <h3 
-                      className="text-lg font-bold text-slate-900 dark:text-white font-tamil group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors line-clamp-1 hover:underline"
-                      title="Click to present lyrics in Control Center"
-                    >
-                      {song.title_ta}
-                    </h3>
-                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400 capitalize line-clamp-1">
-                      {song.title_en}
-                    </p>
-                  </div>
-
-                  {song.has_media && (
-                    <span 
-                      className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 shrink-0"
-                      title="Video available"
-                    >
-                      <Tv className="w-3.5 h-3.5" />
-                    </span>
                   )}
                 </div>
 
-                {/* Artist & Album */}
-                {(song.artist || song.album) && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
-                    {song.artist && (
-                      <span className="flex items-center gap-1">
-                        <Mic2 className="w-3 h-3 text-purple-500" />
-                        <span className="line-clamp-1">{song.artist}</span>
-                      </span>
-                    )}
-                    {song.album && (
-                      <span className="flex items-center gap-1">
-                        <Disc className="w-3 h-3 text-purple-500" />
-                        <span className="line-clamp-1">{song.album}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
+                {/* Action Buttons */}
+                <div className="pt-4 mt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setSelectedSlug(song.slug);
+                    }}
+                    className="rounded-xl h-8 px-3 text-xs gap-1.5 border-purple-200 dark:border-purple-800/70 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/50 justify-center"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>View Lyrics</span>
+                  </Button>
 
-              {/* Action Buttons */}
-              <div className="pt-4 mt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setSelectedSlug(song.slug);
-                  }}
-                  className="rounded-xl h-8 px-3 text-xs gap-1.5 border-purple-200 dark:border-purple-800/70 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/50 flex-1 sm:flex-initial justify-center"
-                >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span>View Lyrics</span>
-                </Button>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  disabled={loadingSlug === song.slug}
-                  onClick={e => {
-                    e.stopPropagation();
-                    handleSongClick(song.slug);
-                  }}
-                  className="rounded-xl h-8 px-3 text-xs gap-1.5 bg-purple-600 hover:bg-purple-700 text-white shadow-sm flex-1 sm:flex-initial justify-center"
-                >
-                  {loadingSlug === song.slug ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <Tv className="w-3.5 h-3.5 shrink-0" />
+                  {onSaveToMySongs && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isSaved ? 'secondary' : 'outline'}
+                      disabled={isSaving || isSaved}
+                      onClick={e => {
+                        e.stopPropagation();
+                        handleSaveExternalSummary(song.slug);
+                      }}
+                      className={`rounded-xl h-8 px-3 text-xs gap-1.5 justify-center ${
+                        isSaved
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {isSaving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : isSaved ? (
+                        <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save to My Songs'}</span>
+                    </Button>
                   )}
-                  <span>{loadingSlug === song.slug ? 'Opening...' : 'Present'}</span>
-                </Button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    disabled={loadingSlug === song.slug}
+                    onClick={e => {
+                      e.stopPropagation();
+                      handleSongClick(song.slug);
+                    }}
+                    className="rounded-xl h-8 px-3 text-xs gap-1.5 bg-purple-600 hover:bg-purple-700 text-white shadow-sm justify-center ml-auto"
+                  >
+                    {loadingSlug === song.slug ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Tv className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{loadingSlug === song.slug ? 'Opening...' : 'Present'}</span>
+                  </Button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -495,10 +627,10 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
           >
             Copyright &amp; Licensing
           </button>
-          <a 
-            href="https://tamilchristianworld.com/rights" 
-            target="_blank" 
-            rel="noopener noreferrer" 
+          <a
+            href="https://tamilchristianworld.com/rights"
+            target="_blank"
+            rel="noopener noreferrer"
             className="text-slate-600 dark:text-slate-300 hover:underline font-medium flex items-center gap-1"
           >
             <span>Rights &amp; Licensing Info</span>
@@ -516,6 +648,9 @@ export const DiscoverSongs: React.FC<DiscoverSongsProps> = ({
             setSelectedSlug(null);
             onPresentSong(song);
           }}
+          onSaveToMySongs={onSaveToMySongs}
+          isSavedInMySongs={Boolean(savedSourceIds?.has(`tcw-${selectedSlug}`))}
+          isSavingToMySongs={savingSlug === selectedSlug || savingSourceId === `tcw-${selectedSlug}`}
           isDarkMode={isDarkMode}
         />
       )}

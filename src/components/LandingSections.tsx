@@ -287,10 +287,10 @@ export const LandingSections: React.FC<LandingSectionsProps> = ({
                 <Music2 className="h-5 w-5" />
               </div>
               <h3 className="text-xl font-bold text-slate-900 dark:text-white">
-                Cloud-Synced Custom Songbook
+                Private Cloud-Synced My Songs
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Store your church’s numbered Tamil and English worship songs with instant keyword lookup, song numbers, genre labels, and editable stanza structure. Export individual songs or full Sunday setlists to shaped Tamil PDFs and PowerPoint decks.
+                Store your personal or church’s numbered Tamil and English worship songs in an isolated My Songs library with instant keyword lookup, song numbers, genre labels, and editable stanza structure. Export songs to shaped Tamil PDFs and PowerPoint decks.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -303,7 +303,7 @@ export const LandingSections: React.FC<LandingSectionsProps> = ({
                 className="rounded-xl border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 gap-2 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileText className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                <span>Open My Songbook</span>
+                <span>Open My Songs</span>
               </Button>
               <Button
                 variant="ghost"
@@ -321,10 +321,10 @@ export const LandingSections: React.FC<LandingSectionsProps> = ({
                 <Globe className="h-5 w-5" />
               </div>
               <h3 className="text-xl font-bold text-slate-900 dark:text-white">
-                16,000+ External Tamil Catalogue
+                Shared External Songbook (16,000+)
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Search Tamil script, English transliteration, chords, and tempo via Tamil Christian World. Built-in licensing acknowledgements keep source rights transparent before presentation or export.
+                Search Tamil script, English transliteration, chords, and tempo from Tamil Christian World &amp; shared songbook sources, or click Save to My Songs to keep an independent personal copy.
               </p>
             </div>
             <div>
@@ -337,7 +337,7 @@ export const LandingSections: React.FC<LandingSectionsProps> = ({
                 className="rounded-xl border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 gap-2 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Globe className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                <span>Explore Discover Tab</span>
+                <span>Open External Songbook</span>
               </Button>
             </div>
           </div>
@@ -524,7 +524,7 @@ export const LandingSections: React.FC<LandingSectionsProps> = ({
             {
               step: '01',
               title: 'Add or Find Songs',
-              body: 'Add your congregation’s numbered Tamil hymns and choruses to My Songbook, or search external songs in Discover.',
+              body: 'Add your own Tamil hymns and choruses to My Songs, or browse the External Songbook and save favorites to your personal library.',
             },
             {
               step: '02',
@@ -707,7 +707,7 @@ export const LandingSections: React.FC<LandingSectionsProps> = ({
             }}
             className="rounded-xl border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-white px-6 h-11 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Browse Songbook
+            Open My Songs
           </Button>
         </div>
       </section>

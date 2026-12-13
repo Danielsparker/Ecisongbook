@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Check,
+  ExternalLink,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -48,18 +49,34 @@ export function PromiseVerseUpgrade({
 }: PromiseVerseUpgradeProps) {
   const [subscribingPlan, setSubscribingPlan] = useState<BillingPlan | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ plan?: BillingPlan; message: string } | null>(null);
+  const [pendingCheckout, setPendingCheckout] = useState<{ plan: BillingPlan; url: string } | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const plans = status?.plans || getDefaultClientPlans();
   const subStatus = status?.entitlement?.status || 'none';
   const isPending = subStatus === 'pending' || checkoutReturnNotice;
 
+  const isEmbeddedIframe = () => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  };
+
   const handleSubscribe = async (plan: BillingPlan) => {
-    setErrorMessage(null);
+    setErrorState(null);
+    setPendingCheckout(null);
+
     if (!user) {
       try {
         await onLogin();
-      } catch {
+      } catch (err: any) {
+        setErrorState({
+          plan,
+          message: err?.message || 'Sign-in was cancelled or blocked. Please allow popups and sign in to subscribe.',
+        });
         return;
       }
     }
@@ -68,20 +85,38 @@ export function PromiseVerseUpgrade({
       setSubscribingPlan(plan);
       const session = await premiumService.createCheckoutSession(plan);
       if (session.checkoutUrl) {
-        window.location.assign(session.checkoutUrl);
+        if (isEmbeddedIframe()) {
+          // Hosted checkouts block iframe embedding (X-Frame-Options: DENY).
+          // Expose a direct new-tab link and attempt top-level navigation if permitted.
+          setPendingCheckout({ plan, url: session.checkoutUrl });
+          try {
+            window.top?.location.assign(session.checkoutUrl);
+          } catch {
+            // Sandboxed cross-origin iframe blocks window.top navigation; user can click the direct link shown.
+          }
+          setSubscribingPlan(null);
+        } else {
+          window.location.assign(session.checkoutUrl);
+        }
       } else {
-        setErrorMessage('Checkout URL was not returned. Please try again.');
+        setErrorState({ plan, message: 'Checkout URL was not returned. Please try again.' });
+        setSubscribingPlan(null);
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Unable to launch checkout right now.');
-    } finally {
+      setErrorState({
+        plan,
+        message: err?.message || 'Unable to launch checkout right now.',
+      });
       setSubscribingPlan(null);
+      requestAnimationFrame(() => {
+        errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
     }
   };
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    setErrorMessage(null);
+    setErrorState(null);
     try {
       await onRefreshStatus();
     } finally {
@@ -179,12 +214,13 @@ export function PromiseVerseUpgrade({
           </div>
         )}
 
-        {errorMessage && (
+        {errorState && (
           <div
+            ref={errorBannerRef}
             role="alert"
             className="mt-6 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300"
           >
-            {errorMessage}
+            {errorState.message}
           </div>
         )}
 
@@ -225,28 +261,45 @@ export function PromiseVerseUpgrade({
               </div>
             </div>
 
-            <div className="mt-6 pt-4">
-              <Button
-                type="button"
-                onClick={() => handleSubscribe('monthly')}
-                disabled={subscribingPlan !== null}
-                variant="outline"
-                className="w-full h-11 rounded-xl border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-900 text-slate-900 dark:text-white font-semibold gap-2 cursor-pointer"
-              >
-                {subscribingPlan === 'monthly' ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Redirecting to Checkout...</span>
-                  </>
-                ) : !user ? (
-                  <>
-                    <LogIn className="h-4 w-4" />
-                    <span>Sign In to Subscribe Monthly</span>
-                  </>
-                ) : (
-                  <span>Subscribe Monthly</span>
-                )}
-              </Button>
+            <div className="mt-6 pt-4 space-y-3">
+              {pendingCheckout?.plan === 'monthly' ? (
+                <a
+                  href={pendingCheckout.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-11 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-semibold flex items-center justify-center gap-2 text-sm shadow-sm"
+                >
+                  <span>Continue to Dodo Checkout</span>
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={() => handleSubscribe('monthly')}
+                  disabled={subscribingPlan !== null}
+                  variant="outline"
+                  className="w-full h-11 rounded-xl border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-900 text-slate-900 dark:text-white font-semibold gap-2 cursor-pointer"
+                >
+                  {subscribingPlan === 'monthly' ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Redirecting to Checkout...</span>
+                    </>
+                  ) : !user ? (
+                    <>
+                      <LogIn className="h-4 w-4" />
+                      <span>Sign In to Subscribe Monthly</span>
+                    </>
+                  ) : (
+                    <span>Subscribe Monthly</span>
+                  )}
+                </Button>
+              )}
+              {errorState?.plan === 'monthly' && (
+                <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                  {errorState.message}
+                </p>
+              )}
             </div>
           </div>
 
@@ -297,27 +350,44 @@ export function PromiseVerseUpgrade({
               </div>
             </div>
 
-            <div className="mt-6 pt-4">
-              <Button
-                type="button"
-                onClick={() => handleSubscribe('annual')}
-                disabled={subscribingPlan !== null}
-                className="w-full h-11 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-semibold gap-2 shadow-sm cursor-pointer"
-              >
-                {subscribingPlan === 'annual' ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Redirecting to Checkout...</span>
-                  </>
-                ) : !user ? (
-                  <>
-                    <LogIn className="h-4 w-4" />
-                    <span>Sign In to Subscribe Annually</span>
-                  </>
-                ) : (
-                  <span>Subscribe Annually</span>
-                )}
-              </Button>
+            <div className="mt-6 pt-4 space-y-3">
+              {pendingCheckout?.plan === 'annual' ? (
+                <a
+                  href={pendingCheckout.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-11 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-semibold flex items-center justify-center gap-2 text-sm shadow-sm"
+                >
+                  <span>Continue to Dodo Checkout</span>
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={() => handleSubscribe('annual')}
+                  disabled={subscribingPlan !== null}
+                  className="w-full h-11 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-semibold gap-2 shadow-sm cursor-pointer"
+                >
+                  {subscribingPlan === 'annual' ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Redirecting to Checkout...</span>
+                    </>
+                  ) : !user ? (
+                    <>
+                      <LogIn className="h-4 w-4" />
+                      <span>Sign In to Subscribe Annually</span>
+                    </>
+                  ) : (
+                    <span>Subscribe Annually</span>
+                  )}
+                </Button>
+              )}
+              {errorState?.plan === 'annual' && (
+                <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                  {errorState.message}
+                </p>
+              )}
             </div>
           </div>
         </div>

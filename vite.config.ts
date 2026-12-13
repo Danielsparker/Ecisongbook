@@ -75,7 +75,7 @@ function buildPrerenderMarkup(route: SeoRouteDefinition): string {
     </div>`;
 }
 
-function seoPrerenderPlugin(env: Record<string, string>): Plugin {
+function seoPrerenderPlugin(env: Record<string, string>, appBuildId: string): Plugin {
   let outDir = 'dist';
 
   return {
@@ -194,6 +194,11 @@ ${PUBLIC_SEO_PATHS.map((p) => {
         fs.writeFileSync(path.join(distRoot, 'sitemap.xml'), sitemapXml, 'utf-8');
       }
       fs.writeFileSync(path.join(distRoot, 'robots.txt'), robotsLines.join('\n') + '\n', 'utf-8');
+      fs.writeFileSync(
+        path.join(distRoot, 'version.json'),
+        JSON.stringify({ buildId: appBuildId, builtAt: new Date().toISOString() }) + '\n',
+        'utf-8'
+      );
     },
   };
 }
@@ -245,6 +250,7 @@ function cloudflareApiDevProxyPlugin(env: Record<string, string>): Plugin {
 
         try {
           const handlers = await import('./functions/_lib/handlers');
+          const songbookHandlers = await import('./functions/_lib/songbookHandlers');
           const host = req.headers.host || 'localhost:3000';
           const proto = req.headers['x-forwarded-proto'] || 'http';
           const fullUrl = `${proto}://${host}${rawUrl}`;
@@ -281,6 +287,12 @@ function cloudflareApiDevProxyPlugin(env: Record<string, string>): Plugin {
             webRes = await handlers.handleWorkspaceMembers(webReq, mergedEnv);
           } else if (pathname === '/api/promise-verses') {
             webRes = await handlers.handlePromiseVerses(webReq, mergedEnv);
+          } else if (pathname === '/api/admin-role') {
+            webRes = await songbookHandlers.handleGetAdminRole(webReq, mergedEnv);
+          } else if (pathname === '/api/my-songs') {
+            webRes = await songbookHandlers.handleMySongs(webReq, mergedEnv);
+          } else if (pathname === '/api/external-songs') {
+            webRes = await songbookHandlers.handleExternalSongs(webReq, mergedEnv);
           }
 
           if (!webRes) {
@@ -306,6 +318,14 @@ function cloudflareApiDevProxyPlugin(env: Record<string, string>): Plugin {
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
+  const appBuildId = (
+    env.CF_PAGES_COMMIT_SHA ||
+    process.env.CF_PAGES_COMMIT_SHA ||
+    env.GITHUB_SHA ||
+    process.env.GITHUB_SHA ||
+    Date.now().toString(36)
+  ).slice(0, 12);
+
   return {
     cacheDir: 'node_modules/.vite-eci-v2',
     plugins: [
@@ -313,10 +333,11 @@ export default defineConfig(({mode}) => {
       tailwindcss(),
       noImmutableDepsCachePlugin(),
       cloudflareApiDevProxyPlugin(env),
-      seoPrerenderPlugin(env),
+      seoPrerenderPlugin(env, appBuildId),
     ],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      '__APP_BUILD_ID__': JSON.stringify(appBuildId),
     },
     optimizeDeps: {
       esbuildOptions: {

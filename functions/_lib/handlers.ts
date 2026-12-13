@@ -281,9 +281,10 @@ export async function handleCreateCheckoutSession(
       firebaseUid: user.uid,
     });
 
-    // Only create a pending checkout record when no active/past verified subscription already exists
+    // Only create/update a pending checkout record when no active/past verified subscription already exists
     if (!existingSub || existingSub.status === 'pending' || existingSub.status === 'failed' || existingSub.status === 'expired' || existingSub.status === 'refunded') {
       const pendingRecord: SubscriptionRecord = {
+        ...(existingSub?.status === 'pending' && existingSub.id ? { id: existingSub.id } : {}),
         workspaceId: workspace.id,
         userUid: user.uid,
         userEmail: user.email,

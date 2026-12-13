@@ -142,7 +142,7 @@ export const SEO_ROUTES: Record<SeoRoutePath, SeoRouteDefinition> = {
       {
         heading: 'Responsible Access to External Tamil Song Catalogues',
         paragraphs: [
-          'Alongside your church’s own song library, the Discover workspace connects with Tamil Christian World to help authorized media operators search and preview songs before service.',
+          'Alongside your personal My Songs library, the External Songbook workspace connects with Tamil Christian World and shared catalogue sources to help media operators search and preview songs before service, or save independent personal copies.',
           'All third-party songs remain clearly labelled with source attribution and church licensing reminders so your ministry maintains clear CCLI or publisher compliance.',
         ],
       },
@@ -151,7 +151,7 @@ export const SEO_ROUTES: Record<SeoRoutePath, SeoRouteDefinition> = {
       {
         question: 'Can we add our congregation’s custom Tamil song numbering?',
         answer:
-          'Yes. When adding songs to My Songbook, you can assign custom song numbers so worship leaders can call out numbers familiar to the congregation.',
+          'Yes. When adding songs to My Songs, you can assign custom song numbers so worship leaders can call out numbers familiar to the congregation.',
       },
       {
         question: 'Does search work in English transliteration as well as Tamil script?',

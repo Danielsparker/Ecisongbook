@@ -3,13 +3,43 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuthState } from 'react-firebase-hooks/auth';
-import { collection, query, orderBy, onSnapshot, addDoc, updateDoc, deleteDoc, serverTimestamp, doc } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp,
+  doc,
+} from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
-import { Music2, Loader2, Plus, BookOpen, Sparkles, Globe, Tv } from 'lucide-react';
+import {
+  Music2,
+  Loader2,
+  Plus,
+  BookOpen,
+  Sparkles,
+  Globe,
+  Tv,
+  AlertCircle,
+  CheckCircle2,
+  LogIn,
+  X,
+} from 'lucide-react';
 
-import { auth, db, loginWithGoogle, logout, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  auth,
+  db,
+  loginWithGoogle,
+  logout,
+  getFirebaseAuthErrorMessage,
+  handleFirestoreError,
+  OperationType,
+} from './lib/firebase';
 import { Song } from './types';
 import { Navbar } from './components/Navbar';
 import { SongSearch } from './components/SongSearch';
@@ -28,6 +58,7 @@ import { PresenterControl } from './components/PresenterControl';
 import { presenterManager } from './services/presenterManager';
 import { tcwApiService } from './services/tcwApiService';
 import { premiumService } from './services/premiumService';
+import { songbookService } from './services/songbookService';
 import type { PremiumStatusResponse } from './lib/premiumLifecycle';
 import PremiumReturn from './components/PremiumReturn';
 import { ExternalCopyrightConsentDialog, hasAcknowledgedExternalCopyright } from './components/CopyrightNotice';
@@ -42,6 +73,11 @@ import {
   resolveSeoRoute,
 } from './config/seo';
 import { applyRuntimeSeo } from './utils/seo';
+import {
+  clearLegacyGlobalSongCache,
+  loadUserCachedSongs,
+  saveUserCachedSongs,
+} from './utils/cacheRecovery';
 
 const SESSION_EXTERNAL_SONGS_KEY = 'eci_session_external_songs';
 
@@ -55,6 +91,18 @@ const loadSessionExternalSongs = (): Song[] => {
     return [];
   }
 };
+
+function getSongTimestampMs(raw: any): number {
+  if (!raw) return 0;
+  if (typeof raw?.toMillis === 'function') return raw.toMillis();
+  if (typeof raw?.seconds === 'number') return raw.seconds * 1000;
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string') {
+    const t = Date.parse(raw);
+    return Number.isNaN(t) ? 0 : t;
+  }
+  return 0;
+}
 
 export default function App() {
   const getUrlModeParams = () => {
@@ -75,22 +123,19 @@ export default function App() {
 
   const [user, loading] = useAuthState(auth);
   const [userRole, setUserRole] = useState<string | null>(null);
-  const [songs, setSongs] = useState<Song[]>(() => {
-    try {
-      const cached = localStorage.getItem('eci_cached_songs');
-      if (!cached) return [];
-      const parsed = JSON.parse(cached);
-      return Array.isArray(parsed) ? parsed.filter((s): s is Song => Boolean(s && typeof s === 'object')) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [serverIsAdmin, setServerIsAdmin] = useState(false);
+
+  const [supabaseSongs, setSupabaseSongs] = useState<Song[]>([]);
+  const [firestoreSongs, setFirestoreSongs] = useState<Song[]>([]);
+  const [isLoadingMySongs, setIsLoadingMySongs] = useState(false);
+
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [externalSongs, setExternalSongs] = useState<Song[]>(loadSessionExternalSongs);
   const [presenterSong, setPresenterSong] = useState<Song | null>(null);
   const [activeTab, setActiveTab] = useState<'songs' | 'discover' | 'bible' | 'promiseVerse'>(() => {
     try {
       const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'external') return 'discover';
       if (tabParam === 'promiseVerse' || tabParam === 'discover' || tabParam === 'bible' || tabParam === 'songs') {
         return tabParam;
       }
@@ -113,14 +158,10 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialView, setSettingsInitialView] = useState<'main' | 'contributors' | 'copyright'>('main');
   const [pendingExternalSong, setPendingExternalSong] = useState<Song | null>(null);
-  const [isInitialLoading, setIsInitialLoading] = useState(() => {
-    try {
-      return !localStorage.getItem('eci_cached_songs');
-    } catch {
-      return true;
-    }
-  });
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [songbookNotice, setSongbookNotice] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+  const [savingSourceId, setSavingSourceId] = useState<string | null>(null);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     try {
       return localStorage.getItem('theme') === 'dark';
@@ -138,14 +179,56 @@ export default function App() {
   const [publicSubmissions, setPublicSubmissions] = useState(true);
 
   const isAdmin = useMemo(() => {
-    return userRole === 'admin';
-  }, [userRole]);
+    return serverIsAdmin || userRole === 'admin';
+  }, [serverIsAdmin, userRole]);
 
   const canSubmit = useMemo(() => {
-    if (publicSubmissions) return true;
-    if (!user) return false;
-    return isAdmin || userRole === 'contributor' || userRole === 'viewer';
-  }, [publicSubmissions, isAdmin, userRole, user]);
+    // Every authenticated user can manage their own personal "My Songs" library
+    return Boolean(user);
+  }, [user]);
+
+  // Strictly isolated personal "My Songs" list (never leaks other users or shared external catalogue)
+  const songs = useMemo(() => {
+    if (!user?.uid) return [];
+    const linkedLegacyIds = new Set(
+      supabaseSongs.map((s) => s.legacyFirestoreId).filter((id): id is string => Boolean(id))
+    );
+    const merged: Song[] = [
+      ...supabaseSongs,
+      ...firestoreSongs.filter(
+        (fsSong) => fsSong.submittedBy === user.uid && (!fsSong.id || !linkedLegacyIds.has(fsSong.id))
+      ),
+    ];
+    merged.sort((a, b) => getSongTimestampMs(b.createdAt) - getSongTimestampMs(a.createdAt));
+    return merged;
+  }, [user?.uid, supabaseSongs, firestoreSongs]);
+
+  useEffect(() => {
+    clearLegacyGlobalSongCache();
+  }, []);
+
+  useEffect(() => {
+    if (user?.uid && songs.length > 0) {
+      saveUserCachedSongs(user.uid, songs);
+    }
+  }, [user?.uid, songs]);
+
+  const savedSourceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of songs) {
+      if (s.sourceSongId) {
+        ids.add(s.sourceSongId);
+      }
+    }
+    return ids;
+  }, [songs]);
+
+  // Auto-dismiss transient songbook banner
+  useEffect(() => {
+    if (!songbookNotice) return;
+    const t = window.setTimeout(() => setSongbookNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [songbookNotice]);
 
   // Keep SEO document head, canonicals, and Schema.org JSON-LD synced with route & presentation modes
   useEffect(() => {
@@ -156,9 +239,27 @@ export default function App() {
     });
   }, [currentPath, isPresentationMode, isPresenterControlMode, isStudioOpen]);
 
+  const handleLogin = useCallback(async (): Promise<boolean> => {
+    setAuthError(null);
+    setIsLoggingIn(true);
+    try {
+      const signedInUser = await loginWithGoogle();
+      return Boolean(signedInUser || auth.currentUser);
+    } catch (err) {
+      setAuthError(getFirebaseAuthErrorMessage(err));
+      return false;
+    } finally {
+      setIsLoggingIn(false);
+    }
+  }, []);
+
   const handleAddClick = () => {
-    if (!canSubmit) {
-      alert("Submissions are currently restricted to authorized contributors. Please contact the administrator for access.");
+    if (!user) {
+      setSongbookNotice({
+        type: 'info',
+        text: 'Sign in with Google to add personal songs to your My Songs library.',
+      });
+      handleLogin();
       return;
     }
     setIsSubmitOpen(true);
@@ -213,18 +314,28 @@ export default function App() {
     launchSongInControlCenter(extSong);
   };
 
-  const handleUpdateSong = async (songId: string, updatedData: { title: string; songNo: number; genre: string; lyrics: string }) => {
+  const handleUpdateSong = async (
+    songId: string,
+    updatedData: { title: string; songNo: number; genre: string; lyrics: string }
+  ) => {
+    const existingSong = songs.find((s) => s.id === songId);
+    if (existingSong?.storageBackend === 'supabase') {
+      const res = await songbookService.updateMySong(songId, updatedData);
+      setSupabaseSongs(res.songs);
+      if (selectedSong?.id === songId) {
+        setSelectedSong(res.song);
+      }
+      return;
+    }
+
     try {
       const songRef = doc(db, 'songs', songId);
-      const existingSong = songs.find(s => s.id === songId);
       await updateDoc(songRef, {
         ...updatedData,
         updatedAt: serverTimestamp(),
-        ...(existingSong?.createdAt ? { createdAt: existingSong.createdAt } : {}),
-        ...(existingSong?.submittedBy ? { submittedBy: existingSong.submittedBy } : { submittedBy: user?.uid || "anonymous" })
       });
       if (selectedSong?.id === songId) {
-        setSelectedSong(prev => prev ? { ...prev, ...updatedData } : null);
+        setSelectedSong((prev) => (prev ? { ...prev, ...updatedData } : null));
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `songs/${songId}`);
@@ -232,6 +343,19 @@ export default function App() {
   };
 
   const handleDeleteSong = async (songId: string) => {
+    const existingSong = songs.find((s) => s.id === songId);
+    if (existingSong?.storageBackend === 'supabase') {
+      const nextSongs = await songbookService.deleteMySong(songId);
+      setSupabaseSongs(nextSongs);
+      if (selectedSong?.id === songId) {
+        setSelectedSong(null);
+      }
+      if (editingSong?.id === songId) {
+        setEditingSong(null);
+      }
+      return;
+    }
+
     try {
       await deleteDoc(doc(db, 'songs', songId));
       if (selectedSong?.id === songId) {
@@ -245,19 +369,132 @@ export default function App() {
     }
   };
 
+  // Fetch server-verified admin role + Firestore user profile role on authentication change
   useEffect(() => {
-    if (user) {
-      const userRef = doc(db, 'users', user.uid);
-      const unsubscribeUser = onSnapshot(userRef, (docSnap) => {
-        if (docSnap.exists()) {
-          setUserRole(docSnap.data().role);
+    if (!user) {
+      setUserRole(null);
+      setServerIsAdmin(false);
+      return;
+    }
+
+    setAuthError(null);
+    let cancelled = false;
+
+    songbookService
+      .getAdminRole()
+      .then((res) => {
+        if (!cancelled) {
+          setServerIsAdmin(Boolean(res.isAdmin));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setServerIsAdmin(false);
         }
       });
-      return () => unsubscribeUser();
-    } else {
-      setUserRole(null);
-    }
+
+    const userRef = doc(db, 'users', user.uid);
+    const unsubscribeUser = onSnapshot(
+      userRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          setUserRole(docSnap.data().role || 'user');
+        } else {
+          setUserRole('user');
+        }
+      },
+      () => {
+        // Ignore transient permission checks before user doc exists
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribeUser();
+    };
   }, [user]);
+
+  const refreshMySongs = useCallback(async (uid: string) => {
+    setIsLoadingMySongs(true);
+    try {
+      const res = await songbookService.listMySongs();
+      if (auth.currentUser?.uid === uid) {
+        if (res.songs.length > 0) {
+          setSupabaseSongs(res.songs);
+        } else if (!res.schemaMissing) {
+          setSupabaseSongs([]);
+        }
+      }
+    } catch {
+      // Keep user-scoped cached/Firestore songs intact on transient failure
+    } finally {
+      if (auth.currentUser?.uid === uid) {
+        setIsLoadingMySongs(false);
+      }
+    }
+  }, []);
+
+  // Load ONLY the signed-in user's personal songs (Supabase user_songs + legacy Firestore submittedBy == uid)
+  useEffect(() => {
+    if (!user?.uid) {
+      setSupabaseSongs([]);
+      setFirestoreSongs([]);
+      setIsLoadingMySongs(false);
+      return;
+    }
+
+    const uid = user.uid;
+    const cachedForUser = loadUserCachedSongs(uid);
+    if (cachedForUser.length > 0) {
+      setSupabaseSongs(cachedForUser.filter((s) => s.storageBackend === 'supabase'));
+      setFirestoreSongs(cachedForUser.filter((s) => s.storageBackend !== 'supabase'));
+    } else {
+      setSupabaseSongs([]);
+      setFirestoreSongs([]);
+    }
+
+    refreshMySongs(uid);
+
+    const qPersonalFirestore = query(
+      collection(db, 'songs'),
+      where('submittedBy', '==', uid)
+    );
+    const unsubscribePersonalFirestore = onSnapshot(
+      qPersonalFirestore,
+      (snapshot) => {
+        const docs = snapshot.docs.map((docSnap) => ({
+          id: docSnap.id,
+          storageBackend: 'firestore' as const,
+          ...docSnap.data(),
+        })) as Song[];
+        setFirestoreSongs(docs);
+      },
+      (err) => {
+        console.error('Firestore personal songs fetch error:', err);
+      }
+    );
+
+    return () => {
+      unsubscribePersonalFirestore();
+    };
+  }, [user?.uid, refreshMySongs]);
+
+  // Listen to global config flag cleanly
+  useEffect(() => {
+    const settingsUnsubscribe = onSnapshot(
+      doc(db, 'config', 'global'),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          setPublicSubmissions(docSnap.data().publicSubmissions ?? true);
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      settingsUnsubscribe();
+    };
+  }, []);
 
   const refreshPremiumStatus = async () => {
     setIsLoadingPremium(true);
@@ -305,40 +542,6 @@ export default function App() {
   }, [checkoutReturnNotice, user?.uid, premiumStatus?.hasAccess]);
 
   useEffect(() => {
-    const qSongs = query(collection(db, 'songs'), orderBy('createdAt', 'desc'));
-    const unsubscribeSongs = onSnapshot(qSongs, (snapshot) => {
-      const songsData = snapshot.docs.map(docSnap => ({
-        id: docSnap.id,
-        ...docSnap.data()
-      })) as Song[];
-      setSongs(songsData);
-      try {
-        localStorage.setItem('eci_cached_songs', JSON.stringify(songsData));
-      } catch {}
-      setIsInitialLoading(false);
-    }, (err) => {
-      console.error("Firestore songs fetch error:", err);
-      setIsInitialLoading(false);
-      try {
-        handleFirestoreError(err, OperationType.LIST, 'songs');
-      } catch {
-        // Logged structured Firestore error without crashing the UI listener
-      }
-    });
-
-    const settingsUnsubscribe = onSnapshot(doc(db, 'config', 'global'), (docSnap) => {
-      if (docSnap.exists()) {
-        setPublicSubmissions(docSnap.data().publicSubmissions ?? true);
-      }
-    });
-
-    return () => {
-      unsubscribeSongs();
-      settingsUnsubscribe();
-    };
-  }, []);
-
-  useEffect(() => {
     try {
       if (isDarkMode) {
         document.documentElement.classList.add('dark');
@@ -372,29 +575,127 @@ export default function App() {
   }, [songs]);
 
   const handleSubmitSong = async (songData: { title: string; songNo: number; genre: string; lyrics: string }) => {
-    if (!canSubmit) {
-      alert("Submissions are currently restricted to authorized contributors.");
+    const activeUser = user || auth.currentUser;
+    if (!activeUser) {
+      setSongbookNotice({
+        type: 'info',
+        text: 'Please sign in with Google to save songs to My Songs.',
+      });
       return;
     }
 
     try {
-      await addDoc(collection(db, 'songs'), {
-        ...songData,
-        submittedBy: user?.uid || "anonymous",
-        createdAt: serverTimestamp()
+      const created = await songbookService.createMySong({
+        title: songData.title,
+        songNo: songData.songNo,
+        genre: songData.genre,
+        lyrics: songData.lyrics,
       });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'songs');
+      setSupabaseSongs(created.songs);
+      setSongbookNotice({
+        type: 'success',
+        text: `"${songData.title}" added to My Songs.`,
+      });
+    } catch (err: any) {
+      if (err?.code === 'DB_SCHEMA_MISSING') {
+        try {
+          await addDoc(collection(db, 'songs'), {
+            ...songData,
+            submittedBy: activeUser.uid,
+            createdAt: serverTimestamp(),
+          });
+          setSongbookNotice({
+            type: 'success',
+            text: `"${songData.title}" added to My Songs.`,
+          });
+        } catch (fsErr) {
+          handleFirestoreError(fsErr, OperationType.CREATE, 'songs');
+        }
+      } else {
+        setSongbookNotice({
+          type: 'error',
+          text: err?.message || 'Unable to save song to My Songs.',
+        });
+      }
     }
   };
 
-  const handleLogin = async () => {
-    setIsLoggingIn(true);
+  const handleSaveExternalToMySongs = async (extSong: Song): Promise<boolean> => {
+    let activeUid = user?.uid || auth.currentUser?.uid;
+    if (!activeUid) {
+      const signedIn = await handleLogin();
+      activeUid = auth.currentUser?.uid;
+      if (!signedIn || !activeUid) {
+        setSongbookNotice({
+          type: 'info',
+          text: 'Sign in with Google to save external songs to your personal My Songs library.',
+        });
+        return false;
+      }
+    }
+
+    const sourceId = extSong.sourceSongId || extSong.id || extSong.title;
+    if (savedSourceIds.has(sourceId)) {
+      setSongbookNotice({
+        type: 'info',
+        text: `"${extSong.title}" is already saved in your My Songs library.`,
+      });
+      return true;
+    }
+
+    setSavingSourceId(sourceId);
     try {
-      await loginWithGoogle();
-    } catch {
+      const nextNo = getSuggestedSongNo(songs);
+      const res = await songbookService.createMySong({
+        title: extSong.title,
+        songNo: nextNo,
+        genre: extSong.genre || 'Worship',
+        lyrics: extSong.lyrics,
+        transliteration: extSong.transliteration || null,
+        artist: extSong.artist || null,
+        album: extSong.album || null,
+        songKey: extSong.key || null,
+        tempo: extSong.tempo ?? null,
+        chords: extSong.chords || null,
+        sourceSongId: sourceId,
+        sourceName: extSong.source || 'External Songbook',
+        sourceUrl: extSong.sourceUrl || null,
+      });
+      setSupabaseSongs(res.songs);
+      setSongbookNotice({
+        type: res.alreadySaved ? 'info' : 'success',
+        text: res.alreadySaved
+          ? `"${extSong.title}" is already in your My Songs library.`
+          : `Saved an independent copy of "${extSong.title}" to My Songs.`,
+      });
+      return true;
+    } catch (err: any) {
+      if (err?.code === 'DB_SCHEMA_MISSING') {
+        try {
+          await addDoc(collection(db, 'songs'), {
+            title: extSong.title.slice(0, 200),
+            songNo: getSuggestedSongNo(songs),
+            genre: (extSong.genre || 'Worship').slice(0, 100),
+            lyrics: extSong.lyrics.slice(0, 10000),
+            submittedBy: activeUid,
+            createdAt: serverTimestamp(),
+          });
+          setSongbookNotice({
+            type: 'success',
+            text: `Saved "${extSong.title}" to My Songs.`,
+          });
+          return true;
+        } catch (fsErr) {
+          handleFirestoreError(fsErr, OperationType.CREATE, 'songs');
+        }
+      }
+      setSongbookNotice({
+        type: 'error',
+        text: err?.message || 'Failed to save external song to My Songs.',
+      });
+      return false;
     } finally {
-      setIsLoggingIn(false);
+      setSavingSourceId(null);
     }
   };
 
@@ -477,20 +778,19 @@ export default function App() {
   }
 
   if (isPresenterControlMode || isStudioOpen) {
-    const mergedExternal = presenterSong?.isExternal
-      ? [presenterSong, ...externalSongs.filter(s => s.id !== presenterSong.id)]
-      : externalSongs;
-    const allPresenterSongs = [...mergedExternal, ...songs];
     const initialPresenterSong =
       presenterSong ||
-      (urlSongId ? allPresenterSongs.find(s => s.id === urlSongId) : undefined) ||
+      (urlSongId
+        ? [...songs, ...externalSongs].find((s) => s.id === urlSongId)
+        : undefined) ||
       selectedSong ||
-      allPresenterSongs[0] ||
+      songs[0] ||
+      externalSongs[0] ||
       null;
 
     return (
       <PresenterControl
-        songs={allPresenterSongs}
+        songs={songs}
         initialActiveSong={initialPresenterSong}
         onGoHome={navigateToHome}
         onExit={() => {
@@ -512,11 +812,14 @@ export default function App() {
           setActiveTab('promiseVerse');
           navigateToHome();
         }}
+        onSaveExternalToMySongs={handleSaveExternalToMySongs}
+        savedSourceIds={savedSourceIds}
+        savingSourceId={savingSourceId}
       />
     );
   }
 
-  if (loading && isInitialLoading) {
+  if (loading && isLoadingMySongs) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-slate-50 dark:bg-slate-950">
         <div className="flex flex-col items-center gap-4">
@@ -565,6 +868,60 @@ export default function App() {
           isLoggingIn={isLoggingIn}
         />
 
+        {authError && (
+          <div className="container mx-auto px-4 pt-4">
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-800 dark:text-rose-200"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <span>{authError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                aria-label="Dismiss sign-in error"
+                className="rounded-lg p-1 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {songbookNotice && (
+          <div className="container mx-auto px-4 pt-4">
+            <div
+              role="status"
+              className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-sm ${
+                songbookNotice.type === 'success'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                  : songbookNotice.type === 'error'
+                    ? 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                    : 'border-brand-500/30 bg-brand-500/10 text-brand-900 dark:text-brand-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {songbookNotice.type === 'success' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-brand-600 dark:text-brand-400" />
+                )}
+                <span>{songbookNotice.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSongbookNotice(null)}
+                aria-label="Dismiss notification"
+                className="rounded-lg p-1 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <main className="container mx-auto px-4 py-10 sm:py-12 flex-1">
           {isGuidePage ? (
             <SeoGuidePage
@@ -597,9 +954,9 @@ export default function App() {
                   </h1>
                   <p className="mx-auto max-w-2xl text-base sm:text-lg text-slate-600 dark:text-slate-400 leading-relaxed">
                     {activeTab === 'songs'
-                      ? 'Organize Tamil Christian worship lyrics and display them beautifully on church screens with customizable live presentation themes, clear Tamil typography, and seamless slide control.'
+                      ? 'Keep your private church and personal Tamil worship lyrics organized in one place, isolated to your account and ready for live presentation.'
                       : activeTab === 'discover'
-                        ? 'Discover over 16,000+ Tamil Christian songs from Tamil Christian World, preview lyrics & chords, and present live.'
+                        ? 'Browse the shared External Songbook catalogue (16,000+ Tamil Christian songs), preview lyrics & chords, present live, or save copies to My Songs.'
                         : activeTab === 'bible'
                           ? 'Read, search, and present Tamil and English Scripture verses seamlessly during worship.'
                           : 'Browse and project monthly promise verse wallpapers directly onto your church screen.'}
@@ -640,7 +997,7 @@ export default function App() {
                         />
                       )}
                       <Music2 className="relative z-10 h-4 w-4" />
-                      <span className="relative z-10">My Songbook</span>
+                      <span className="relative z-10">My Songs</span>
                     </button>
 
                     <button
@@ -657,7 +1014,7 @@ export default function App() {
                         />
                       )}
                       <Globe className="relative z-10 h-4 w-4" />
-                      <span className="relative z-10">Discover (16K+)</span>
+                      <span className="relative z-10">External Songbook</span>
                     </button>
 
                     <button
@@ -699,7 +1056,7 @@ export default function App() {
                     <SongSearch
                       value={searchQuery}
                       onChange={setSearchQuery}
-                      placeholder={activeTab === 'songs' ? "Search for Tamil or English songs, numbers, or genre..." : "Browse Bible Chapters..."}
+                      placeholder={activeTab === 'songs' ? "Search your personal Tamil or English songs, numbers, or genre..." : "Browse Bible Chapters..."}
                     />
                   )}
                 </motion.div>
@@ -708,15 +1065,35 @@ export default function App() {
               {/* Workspace Grid Section */}
               <section>
                 {activeTab !== 'discover' && (
-                  <div className="mb-8 flex items-center justify-between">
+                  <div className="mb-8 flex items-center justify-between gap-4">
                     <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
-                      {searchQuery ? 'Search Results' : (activeTab === 'songs' ? 'Worship Songbook' : activeTab === 'bible' ? 'Bible Database' : 'Promise Verse Wallpapers')}
+                      {searchQuery
+                        ? 'Search Results'
+                        : activeTab === 'songs'
+                          ? 'My Songs'
+                          : activeTab === 'bible'
+                            ? 'Bible Database'
+                            : 'Promise Verse Wallpapers'}
                     </h2>
-                    {(activeTab === 'songs' || activeTab === 'promiseVerse') && (
-                      <span className="text-sm text-slate-500 tabular-nums">
-                        {activeTab === 'songs' ? `${filteredSongs.length} songs` : 'Monthly Wallpapers'}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {activeTab === 'songs' && user && (
+                        <Button
+                          size="sm"
+                          onClick={handleAddClick}
+                          className="rounded-xl bg-brand-600 hover:bg-brand-700 text-white gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="h-4 w-4" />
+                          <span>Add Song</span>
+                        </Button>
+                      )}
+                      {(activeTab === 'songs' || activeTab === 'promiseVerse') && (
+                        <span className="text-sm text-slate-500 tabular-nums">
+                          {activeTab === 'songs'
+                            ? `${filteredSongs.length} song${filteredSongs.length === 1 ? '' : 's'}`
+                            : 'Monthly Wallpapers'}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -729,7 +1106,46 @@ export default function App() {
                     transition={{ duration: 0.25 }}
                   >
                     {activeTab === 'songs' ? (
-                      filteredSongs.length > 0 ? (
+                      !user ? (
+                        <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40">
+                          <div className="mb-4 rounded-full bg-slate-100 dark:bg-slate-900 p-5">
+                            <Music2 className="h-9 w-9 text-brand-600 dark:text-brand-400" />
+                          </div>
+                          <h3 className="text-xl font-semibold text-slate-900 dark:text-white">
+                            Your Personal Song Library
+                          </h3>
+                          <p className="text-sm text-slate-500 mt-1.5 max-w-md">
+                            Sign in with Google to add your own worship lyrics or save favorites from the shared External Songbook into your private library.
+                          </p>
+                          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                            <Button
+                              onClick={handleLogin}
+                              disabled={isLoggingIn}
+                              className="gap-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl cursor-pointer"
+                            >
+                              {isLoggingIn ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <LogIn className="h-4 w-4" />
+                              )}
+                              <span>Sign In with Google</span>
+                            </Button>
+                            <Button
+                              variant="outline"
+                              onClick={() => setActiveTab('discover')}
+                              className="gap-2 rounded-xl border-slate-200 dark:border-slate-700 cursor-pointer"
+                            >
+                              <Globe className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                              <span>Browse External Songbook</span>
+                            </Button>
+                          </div>
+                        </div>
+                      ) : isLoadingMySongs && filteredSongs.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center py-16 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40">
+                          <Loader2 className="h-8 w-8 animate-spin text-brand-600 mb-3" />
+                          <p className="text-sm text-slate-500">Loading your personal songs...</p>
+                        </div>
+                      ) : filteredSongs.length > 0 ? (
                         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                           {filteredSongs.map((song) => (
                             <motion.div
@@ -745,31 +1161,50 @@ export default function App() {
                                 onView={setSelectedSong}
                                 onPresent={handlePresentSong}
                                 onEdit={(s) => setEditingSong(s)}
-                                onDelete={(s) => handleDeleteSong(s.id)}
+                                onDelete={(s) => s.id && handleDeleteSong(s.id)}
                               />
                             </motion.div>
                           ))}
                         </div>
                       ) : (
-                        <div className="flex flex-col items-center justify-center py-16 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40">
+                        <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40">
                           <div className="mb-4 rounded-full bg-slate-100 dark:bg-slate-900 p-5">
                             <Music2 className="h-9 w-9 text-slate-400 dark:text-slate-600" />
                           </div>
-                          <h3 className="text-xl font-semibold text-slate-900 dark:text-white">No songs found</h3>
-                          <p className="text-sm text-slate-500 mt-1 max-w-md">
-                            Try adjusting your search or add a new song to your Tamil Worship Lyrics library.
+                          <h3 className="text-xl font-semibold text-slate-900 dark:text-white">
+                            {searchQuery ? 'No matching personal songs' : 'Your My Songs library is empty'}
+                          </h3>
+                          <p className="text-sm text-slate-500 mt-1.5 max-w-md">
+                            {searchQuery
+                              ? 'Try adjusting your search keywords or clear the filter.'
+                              : 'Add your own worship lyrics, or browse External Songbook and click "Save to My Songs" on any song you want to keep here.'}
                           </p>
-                          <Button
-                            onClick={handleAddClick}
-                            className="mt-5 gap-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl cursor-pointer"
-                          >
-                            <Plus className="h-4 w-4" /> Add Song Lyrics
-                          </Button>
+                          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                            <Button
+                              onClick={handleAddClick}
+                              className="gap-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl cursor-pointer"
+                            >
+                              <Plus className="h-4 w-4" /> Add Song Lyrics
+                            </Button>
+                            {!searchQuery && (
+                              <Button
+                                variant="outline"
+                                onClick={() => setActiveTab('discover')}
+                                className="gap-2 rounded-xl border-slate-200 dark:border-slate-700 cursor-pointer"
+                              >
+                                <Globe className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                                <span>Browse External Songbook</span>
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       )
                     ) : activeTab === 'discover' ? (
                       <DiscoverSongs
                         onPresentSong={handlePresentExternalSong}
+                        onSaveToMySongs={handleSaveExternalToMySongs}
+                        savedSourceIds={savedSourceIds}
+                        savingSourceId={savingSourceId}
                         isDarkMode={isDarkMode}
                       />
                     ) : activeTab === 'bible' ? (
@@ -843,7 +1278,14 @@ export default function App() {
             setSelectedSong(null);
             setEditingSong(s);
           }}
-          onDelete={(s) => handleDeleteSong(s.id)}
+          onDelete={(s) => s.id && handleDeleteSong(s.id)}
+          onSaveToMySongs={selectedSong?.isExternal ? handleSaveExternalToMySongs : undefined}
+          isSavedInMySongs={Boolean(
+            selectedSong && savedSourceIds.has(selectedSong.sourceSongId || selectedSong.id || '')
+          )}
+          isSavingToMySongs={Boolean(
+            selectedSong && savingSourceId === (selectedSong.sourceSongId || selectedSong.id)
+          )}
         />
 
         <SubmitSongDialog
