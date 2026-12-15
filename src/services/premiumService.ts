@@ -48,7 +48,9 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const message =
       (payload && typeof payload.error === 'string' && payload.error) ||
-      `Request failed (${response.status})`;
+      (response.status === 405
+        ? 'Request failed (405): API endpoint rejected this request. Ensure the latest Cloudflare Worker/Functions deployment is live.'
+        : `Request failed (${response.status})`);
     const err = new Error(message) as Error & { status?: number; code?: string };
     err.status = response.status;
     if (payload && typeof payload.code === 'string') {

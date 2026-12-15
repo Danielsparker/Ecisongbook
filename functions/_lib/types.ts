@@ -18,6 +18,9 @@ export interface BackendEnv {
   FIREBASE_PROJECT_ID?: string;
   VITE_PROMISE_MONTHLY_PRICE_INR?: string;
   VITE_PROMISE_ANNUAL_PRICE_INR?: string;
+  ASSETS?: {
+    fetch: (input: Request | string) => Promise<Response>;
+  };
 }
 
 export interface PagesContext {

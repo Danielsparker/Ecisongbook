@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Webhook } from 'standardwebhooks';
+import worker from '../../functions/worker';
 import {
   applyDodoWebhookEvent,
   computeEntitlementState,
@@ -740,5 +741,50 @@ describe('Cloudflare Backend Handlers + Webhook Security + Authorization', () =>
     );
     expect(checkoutRes.status).toBe(503);
     expect(((await checkoutRes.json()) as any).code).toBe('DB_SCHEMA_MISSING');
+  });
+
+  it('routes Cloudflare Worker /api/* requests to handlers and delegates static paths to ASSETS', async () => {
+    let assetCalled = false;
+    const mockEnv = {
+      ...BASE_ENV,
+      ASSETS: {
+        fetch: async () => {
+          assetCalled = true;
+          return new Response('<html>SPA</html>', { status: 200 });
+        },
+      },
+    };
+
+    const checkoutPostRes = await worker.fetch(
+      new Request('https://ecisongbook.workers.dev/api/create-checkout-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'annual' }),
+      }),
+      mockEnv
+    );
+    expect(checkoutPostRes.status).toBe(401);
+    expect(((await checkoutPostRes.json()) as any).error).toContain('Authentication required');
+    expect(assetCalled).toBe(false);
+
+    const statusGetRes = await worker.fetch(
+      new Request('https://ecisongbook.workers.dev/api/premium-status', { method: 'GET' }),
+      mockEnv
+    );
+    expect(statusGetRes.status).toBe(200);
+    expect(((await statusGetRes.json()) as any).authenticated).toBe(false);
+
+    const unknownApiRes = await worker.fetch(
+      new Request('https://ecisongbook.workers.dev/api/nonexistent', { method: 'POST' }),
+      mockEnv
+    );
+    expect(unknownApiRes.status).toBe(404);
+
+    const spaRes = await worker.fetch(
+      new Request('https://ecisongbook.workers.dev/tamil-christian-songs', { method: 'GET' }),
+      mockEnv
+    );
+    expect(spaRes.status).toBe(200);
+    expect(assetCalled).toBe(true);
   });
 });
