@@ -37,7 +37,9 @@ import {
   Globe,
   Loader2,
   Trash2,
-  BookmarkPlus
+  BookmarkPlus,
+  Clock,
+  Crown
 } from 'lucide-react';
 import { Song, BibleVerse, TCWSongSummary } from '../types';
 import { 
@@ -1410,7 +1412,7 @@ export function PresenterControl({
               </TabsTrigger>
               <TabsTrigger
                 value="bible"
-                className={`!h-9 w-full rounded-xl text-xs font-semibold px-3 py-2 gap-2 transition-all cursor-pointer ${
+                className={`!h-9 w-full rounded-xl text-xs font-semibold px-2.5 py-2 gap-1.5 transition-all cursor-pointer ${
                   activeTab === 'bible'
                     ? '!bg-brand-600 !text-white shadow-sm'
                     : isLightCanvas ? 'text-slate-600 hover:text-slate-900 hover:bg-white/60' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -1418,10 +1420,18 @@ export function PresenterControl({
               >
                 <BookOpen className="size-3.5 shrink-0" />
                 <span>Bible</span>
+                <span className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none ${
+                  activeTab === 'bible'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                }`}>
+                  <Clock className="size-2.5 shrink-0" />
+                  Soon
+                </span>
               </TabsTrigger>
               <TabsTrigger
                 value="promiseVerse"
-                className={`!h-9 w-full rounded-xl text-xs font-semibold px-3 py-2 gap-2 transition-all cursor-pointer ${
+                className={`!h-9 w-full rounded-xl text-xs font-semibold px-2.5 py-2 gap-1.5 transition-all cursor-pointer ${
                   activeTab === 'promiseVerse'
                     ? '!bg-amber-600 !text-white shadow-sm'
                     : isLightCanvas ? 'text-slate-600 hover:text-slate-900 hover:bg-white/60' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -1429,6 +1439,14 @@ export function PresenterControl({
               >
                 <Sparkles className="size-3.5 shrink-0" />
                 <span>Promise</span>
+                <span className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none ${
+                  activeTab === 'promiseVerse'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                }`}>
+                  <Crown className="size-2.5 shrink-0" />
+                  Pro
+                </span>
               </TabsTrigger>
             </TabsList>
 

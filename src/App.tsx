@@ -29,6 +29,8 @@ import {
   CheckCircle2,
   LogIn,
   X,
+  Clock,
+  Crown,
 } from 'lucide-react';
 
 import {
@@ -1032,6 +1034,16 @@ export default function App() {
                       )}
                       <BookOpen className="relative z-10 h-4 w-4" />
                       <span className="relative z-10">Bible</span>
+                      <span
+                        className={`relative z-10 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider leading-none transition-colors ${
+                          activeTab === 'bible'
+                            ? 'bg-white/20 text-white border border-white/25'
+                            : 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                        }`}
+                      >
+                        <Clock className="h-2.5 w-2.5 shrink-0" />
+                        <span>Soon</span>
+                      </span>
                     </button>
 
                     <button
@@ -1049,6 +1061,16 @@ export default function App() {
                       )}
                       <Sparkles className="relative z-10 h-4 w-4" />
                       <span className="relative z-10">Promise Verse</span>
+                      <span
+                        className={`relative z-10 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider leading-none transition-colors ${
+                          activeTab === 'promiseVerse'
+                            ? 'bg-slate-950/15 text-slate-950 border border-slate-950/20'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25'
+                        }`}
+                      >
+                        <Crown className="h-2.5 w-2.5 shrink-0" />
+                        <span>Pro</span>
+                      </span>
                     </button>
                   </div>
 
